@@ -917,35 +917,27 @@ public partial class MainWindow : Window
     }
     private void EnsureMinecraftClientClosedBeforeApplying()
     {
-        var latestLog = Path.Combine(instance, "logs", "latest.log");
-        if (File.Exists(latestLog))
-        {
-            try
-            {
-                using var stream = new FileStream(latestLog, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            }
-            catch (IOException)
-            {
-                throw new InvalidOperationException("当前实例仍在运行。请先完全退出游戏，再覆盖配置，否则游戏退出时会把资源包和键位恢复成旧值。");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                throw new InvalidOperationException("无法确认当前实例是否已关闭。请完全退出游戏后重试。");
-            }
-        }
+        // latest.log 也可能被使用同一目录的独立服务端占用，文件锁不能证明客户端仍在运行。
+        // 只阻止拥有 Minecraft 客户端窗口的 Java 进程，避免把无窗口的服务端误判为客户端。
         foreach (var processName in new[] { "java", "javaw" })
         {
             foreach (var process in System.Diagnostics.Process.GetProcessesByName(processName))
             {
                 using (process)
                 {
-                    var isMinecraftWindow = false;
-                    try { isMinecraftWindow = process.MainWindowHandle != IntPtr.Zero && process.MainWindowTitle.Contains("Minecraft", StringComparison.OrdinalIgnoreCase); }
+                    var isMinecraftClient = false;
+                    try { isMinecraftClient = IsMinecraftClientWindow(process.MainWindowHandle, process.MainWindowTitle); }
                     catch { }
-                    if (isMinecraftWindow) throw new InvalidOperationException("检测到 Minecraft 客户端窗口仍在运行。请关闭游戏后再覆盖配置。");
+                    if (isMinecraftClient) throw new InvalidOperationException("检测到 Minecraft 客户端窗口仍在运行。请关闭游戏后再覆盖配置。");
                 }
             }
         }
+    }
+    internal static bool IsMinecraftClientWindow(IntPtr windowHandle, string? windowTitle)
+    {
+        if (windowHandle == IntPtr.Zero || string.IsNullOrWhiteSpace(windowTitle)) return false;
+        return windowTitle.Contains("Minecraft", StringComparison.OrdinalIgnoreCase)
+            && !windowTitle.Contains("server", StringComparison.OrdinalIgnoreCase);
     }
     private string ApplyResourcePacksOnly() { MinecraftConfig.MirrorLibrary(settings.PackLibrary, Path.Combine(instance, "resourcepacks")); var profile = settings.PackProfiles[settings.ActivePackProfile]; var range = ResolvePackRange(profile); var resolved = packs.Select(item => new PackItem { Name = item.Name, FullPath = item.FullPath, Enabled = range.EnabledPacks.Contains(item.Name, StringComparer.OrdinalIgnoreCase) }).OrderBy(item => { var index = range.PackOrder.FindIndex(name => name.Equals(item.Name, StringComparison.OrdinalIgnoreCase)); return index < 0 ? int.MaxValue : index; }).ToList(); MinecraftConfig.PatchOptions(instance, new Dictionary<string, string>(StringComparer.Ordinal) { ["resourcePacks"] = MinecraftConfig.ResourcePackValue(instance, resolved) }); return $"资源包（{range.Name}）"; }
     private string ApplyShadersOnly()
