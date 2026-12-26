@@ -1,0 +1,397 @@
+<!-- SPDX-License-Identifier: MPL-2.0; Copyright (c) 2026 PCL Living Fork contributors. -->
+<!-- Extracted from PCL Living Fork v1.8.1 (a65ec28bdb511ab6c89fdfdd37f3d90eedce6996).
+     Namespace references, drop-down styling and optional row actions are adapted for MC Profile Studio. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:glass="clr-namespace:PCLLF.Wpf.Glass" xmlns:motion="clr-namespace:PCLLF.Wpf.Motion" xmlns:local="clr-namespace:PCL" xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+  <SolidColorBrush x:Key="GlassPresentationText" Color="#FF202B3A" />
+  <SolidColorBrush x:Key="GlassPresentationSecondary" Color="#FF697685" />
+  <SolidColorBrush x:Key="GlassPresentationFill" Color="#DFF5F6F8" />
+  <SolidColorBrush x:Key="GlassPresentationField" Color="#EFFFFFFF" />
+  <SolidColorBrush x:Key="GlassPresentationHover" Color="#F7FFFFFF" />
+  <SolidColorBrush x:Key="GlassPresentationEdge" Color="#2635475B" />
+  <SolidColorBrush x:Key="GlassPresentationFocusEdge" Color="#5A000000" />
+  <SolidColorBrush x:Key="GlassPresentationAccent" Color="#FF2B2B2B" />
+  <SolidColorBrush x:Key="GlassPresentationFieldFocused" Color="#FFFFFFFF" />
+  <SolidColorBrush x:Key="GlassPresentationControlStroke" Color="#1A000000" />
+  <FontFamily x:Key="GlassPresentationFont">Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI</FontFamily>
+  <Style x:Key="GlassPresentationFocus">
+    <Setter Property="Control.Template">
+      <Setter.Value>
+        <ControlTemplate>
+          <Border Margin="2" CornerRadius="10" BorderBrush="{DynamicResource GlassPresentationText}" BorderThickness="2" />
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="GlassPresentationInputHost" TargetType="ScrollViewer" />
+  <Style x:Key="GlassPresentationTextBox" TargetType="TextBox">
+    <Setter Property="Foreground" Value="{DynamicResource GlassPresentationText}" />
+    <Setter Property="Background" Value="{DynamicResource GlassPresentationField}" />
+    <Setter Property="CaretBrush" Value="{DynamicResource GlassPresentationText}" />
+    <Setter Property="SelectionBrush" Value="{DynamicResource GlassPresentationAccent}" />
+    <Setter Property="SelectionOpacity" Value="0.4" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="FontFamily" Value="{StaticResource GlassPresentationFont}" />
+    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Grid>
+            <Border x:Name="FieldSurface" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource GlassPresentationControlStroke}" BorderThickness="1">
+              <ScrollViewer x:Name="PART_ContentHost" Style="{StaticResource GlassPresentationInputHost}" />
+            </Border>
+            <Border x:Name="FocusLine" Height="2" Margin="6,0" CornerRadius="1" VerticalAlignment="Bottom" Background="{DynamicResource GlassPresentationAccent}" Opacity="0" IsHitTestVisible="False" />
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="FieldSurface" Property="Background" Value="{DynamicResource GlassPresentationHover}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+              <Setter TargetName="FieldSurface" Property="Background" Value="{DynamicResource GlassPresentationFieldFocused}" />
+              <Setter TargetName="FocusLine" Property="Opacity" Value="1" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.5" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="GlassPresentationComboItem" TargetType="ComboBoxItem">
+    <Setter Property="Foreground" Value="{DynamicResource GlassPresentationText}" />
+    <Setter Property="Padding" Value="13,0,5,0" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="Margin" Value="0,1" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ComboBoxItem">
+          <Grid>
+            <Border x:Name="ItemSurface" CornerRadius="6" Background="Transparent" />
+            <Border x:Name="SelectionPill" Width="3" Height="16" CornerRadius="1.5" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Background="#F2F2F2" Visibility="Hidden" />
+            <DockPanel Margin="{TemplateBinding Padding}">
+              <Button x:Name="Remove" DockPanel.Dock="Right" Width="28" Height="28" MinHeight="0"
+                      Margin="4,0,0,0" Padding="0" BorderThickness="0" Background="Transparent"
+                      Content="×" FontSize="17" ToolTip="删除此项" VerticalAlignment="Center"
+                      AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource TemplatedParent}, StringFormat='删除 {0}'}"
+                      Command="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                      CommandParameter="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"/>
+              <ContentPresenter VerticalAlignment="Center" ClipToBounds="True" />
+            </DockPanel>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Tag" Value="{x:Null}">
+              <Setter TargetName="Remove" Property="Visibility" Value="Collapsed"/>
+            </Trigger>
+            <Trigger SourceName="Remove" Property="IsEnabled" Value="False">
+              <Setter TargetName="Remove" Property="Visibility" Value="Collapsed"/>
+            </Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource PreviewComboSelectedRow}" />
+              <Setter TargetName="SelectionPill" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsHighlighted" Value="True" />
+                <Condition Property="IsSelected" Value="False" />
+              </MultiTrigger.Conditions>
+              <Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource PreviewComboHoverRow}" />
+            </MultiTrigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.4" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="GlassPresentationComboBox" TargetType="ComboBox">
+    <Setter Property="local:GlassComboDropDown.Enabled" Value="True" />
+    <Setter Property="Foreground" Value="{DynamicResource GlassPresentationText}" />
+    <Setter Property="Background" Value="{DynamicResource GlassPresentationField}" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="Height" Value="34" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="FontFamily" Value="{StaticResource GlassPresentationFont}" />
+    <Setter Property="ItemContainerStyle" Value="{StaticResource GlassPresentationComboItem}" />
+    <Setter Property="Padding" Value="12,0,36,0" />
+    <Setter Property="MaxDropDownHeight" Value="300" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource GlassPresentationFocus}" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ComboBox">
+          <Grid>
+            <Border x:Name="ComboSurface" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource GlassPresentationControlStroke}" BorderThickness="1" />
+            <Border x:Name="ComboInteraction" CornerRadius="8" Background="{DynamicResource GlassPresentationText}" Opacity="0" IsHitTestVisible="False" />
+            <ToggleButton x:Name="DropDownButton" Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" Background="Transparent" BorderThickness="0">
+              <ToggleButton.Template>
+                <ControlTemplate TargetType="ToggleButton">
+                  <Grid Background="Transparent" />
+                </ControlTemplate>
+              </ToggleButton.Template>
+            </ToggleButton>
+            <Path x:Name="Chevron" Data="M1,1 L6,6 11,1" Stroke="{DynamicResource GlassPresentationSecondary}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="10" Height="5" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+              <Path.RenderTransform>
+                <RotateTransform x:Name="ChevronRotation" />
+              </Path.RenderTransform>
+            </Path>
+            <ContentPresenter x:Name="SelectionContent" TextElement.Foreground="{TemplateBinding Foreground}" ClipToBounds="True" Margin="{TemplateBinding Padding}" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" VerticalAlignment="Center" IsHitTestVisible="False" />
+            <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="12,0,36,0" Padding="0" Style="{x:Null}" Background="Transparent" BorderThickness="0" IsReadOnly="{TemplateBinding IsReadOnly}" VerticalContentAlignment="Center" Foreground="{TemplateBinding Foreground}" CaretBrush="{DynamicResource GlassPresentationText}" SelectionBrush="{DynamicResource GlassPresentationAccent}">
+              <TextBox.Template>
+                <ControlTemplate TargetType="TextBox">
+                  <ScrollViewer x:Name="PART_ContentHost" />
+                </ControlTemplate>
+              </TextBox.Template>
+            </TextBox>
+            <Popup x:Name="PART_Popup" Placement="Bottom" PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="None" HorizontalOffset="-12">
+              <Border x:Name="DropDownShadowHost" Padding="12,2,12,18" Background="Transparent">
+                <Grid glass:GlassPopupBackdrop.Enable="True" glass:GlassPopupBackdrop.CornerRadius="10">
+                  <!-- Keep the panel left-aligned and give it extra room at the right edge. -->
+                  <Border MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" Margin="0,0,16,0" IsHitTestVisible="False" />
+                  <glass:GlassSurface x:Name="DropDownSurface" Style="{DynamicResource PreviewPopupSurface}"
+                                      MaxHeight="{TemplateBinding MaxDropDownHeight}" RenderTransformOrigin="0.5,0">
+                    <glass:GlassSurface.Effect>
+                      <DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Opacity="0.28" Color="Black" RenderingBias="Performance" />
+                    </glass:GlassSurface.Effect>
+                    <glass:GlassSurface.RenderTransform>
+                      <TransformGroup>
+                        <ScaleTransform x:Name="DropDownScale" />
+                        <TranslateTransform x:Name="DropDownTranslation" />
+                      </TransformGroup>
+                    </glass:GlassSurface.RenderTransform>
+                    <ScrollViewer x:Name="DropDownScroll" CanContentScroll="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                      <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                    </ScrollViewer>
+                  </glass:GlassSurface>
+                </Grid>
+              </Border>
+            </Popup>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="ComboInteraction" Property="Opacity" Value="0.06" />
+            </Trigger>
+            <Trigger Property="IsEditable" Value="True">
+              <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+              <Setter TargetName="SelectionContent" Property="Visibility" Value="Hidden" />
+            </Trigger>
+            <Trigger Property="IsDropDownOpen" Value="True">
+              <Setter TargetName="ComboSurface" Property="Background" Value="{DynamicResource PreviewComboOpenFace}" />
+              <Setter TargetName="ComboInteraction" Property="Opacity" Value="0" />
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="ChevronRotation" Storyboard.TargetProperty="Angle" To="180" Duration="0:0:0.22">
+                      <DoubleAnimation.EasingFunction>
+                        <CubicEase EasingMode="EaseOut" />
+                      </DoubleAnimation.EasingFunction>
+                    </DoubleAnimation>
+                    <DoubleAnimation Storyboard.TargetName="DropDownSurface" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.16" />
+                    <DoubleAnimation Storyboard.TargetName="DropDownTranslation" Storyboard.TargetProperty="Y" From="-8" To="0" Duration="0:0:0.3">
+                      <DoubleAnimation.EasingFunction>
+                        <BackEase EasingMode="EaseOut" Amplitude="0.25" />
+                      </DoubleAnimation.EasingFunction>
+                    </DoubleAnimation>
+                    <DoubleAnimation Storyboard.TargetName="DropDownScale" Storyboard.TargetProperty="ScaleY" From="0.96" To="1" Duration="0:0:0.3">
+                      <DoubleAnimation.EasingFunction>
+                        <BackEase EasingMode="EaseOut" Amplitude="0.25" />
+                      </DoubleAnimation.EasingFunction>
+                    </DoubleAnimation>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="ChevronRotation" Storyboard.TargetProperty="Angle" To="0" Duration="0:0:0.2">
+                      <DoubleAnimation.EasingFunction>
+                        <CubicEase EasingMode="EaseOut" />
+                      </DoubleAnimation.EasingFunction>
+                    </DoubleAnimation>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+              <Setter TargetName="ComboSurface" Property="BorderBrush" Value="{DynamicResource GlassPresentationFocusEdge}" />
+            </Trigger>
+            <Trigger Property="IsDropDownOpen" Value="True">
+              <Setter TargetName="ComboSurface" Property="BorderBrush" Value="{DynamicResource PreviewComboOpenEdge}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.5" />
+              <Setter Property="Cursor" Value="Arrow" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="GlassPresentationScrollBar" TargetType="ScrollBar">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource GlassPresentationSecondary}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ScrollBar">
+          <Grid Background="Transparent">
+            <Track x:Name="PART_Track" Orientation="{TemplateBinding Orientation}" IsDirectionReversed="True">
+              <Track.Resources>
+                <!-- WPF Track uses half this metric as the shortest vertical scroll thumb. -->
+                <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">56</sys:Double>
+              </Track.Resources>
+              <Track.DecreaseRepeatButton>
+                <RepeatButton x:Name="DecreasePage" Command="{x:Static ScrollBar.PageUpCommand}" Opacity="0" Focusable="False" />
+              </Track.DecreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Grid Background="Transparent">
+                        <Border x:Name="ThumbSurface" Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Opacity="0.64" CornerRadius="4" Margin="2" />
+                      </Grid>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="ThumbSurface" Property="Opacity" Value="0.9" />
+                        </Trigger>
+                        <Trigger Property="IsDragging" Value="True">
+                          <Setter TargetName="ThumbSurface" Property="Opacity" Value="1" />
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton x:Name="IncreasePage" Command="{x:Static ScrollBar.PageDownCommand}" Opacity="0" Focusable="False" />
+              </Track.IncreaseRepeatButton>
+            </Track>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Orientation" Value="Horizontal">
+              <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False" />
+              <Setter TargetName="DecreasePage" Property="Command" Value="{x:Static ScrollBar.PageLeftCommand}" />
+              <Setter TargetName="IncreasePage" Property="Command" Value="{x:Static ScrollBar.PageRightCommand}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Width" Value="Auto" />
+        <Setter Property="Height" Value="12" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <SolidColorBrush x:Key="GlassPresentationTrack" Color="#4059687B" />
+  <Thickness x:Key="GlassPresentationExpanderActionMargin">12,0,0,0</Thickness>
+  <Style x:Key="GlassPresentationExpander" TargetType="Expander">
+    <Setter Property="Foreground" Value="{DynamicResource GlassPresentationText}" />
+    <Setter Property="local:GlassExpandMotion.Enabled" Value="True" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Expander">
+          <StackPanel>
+            <ToggleButton x:Name="HeaderToggle" Foreground="{TemplateBinding Foreground}" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" MinHeight="36" Margin="0" Padding="0,4" BorderThickness="0" HorizontalContentAlignment="Stretch" Cursor="Hand" FocusVisualStyle="{StaticResource GlassPresentationFocus}">
+              <ToggleButton.Template>
+                <ControlTemplate TargetType="ToggleButton">
+                  <Grid Background="Transparent">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ContentPresenter x:Name="HeaderText" Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" VerticalAlignment="Center" Opacity="0.92" RenderTransformOrigin="0,0.5" />
+                    <Grid Grid.Column="1" Width="26" Height="26" Margin="{StaticResource GlassPresentationExpanderActionMargin}" VerticalAlignment="Center">
+                      <Ellipse x:Name="ChevronBadge" Fill="{DynamicResource GlassPresentationTrack}" Opacity="0.55" />
+                      <Path x:Name="Chevron" Data="M1,1 L5,5 9,1" Stroke="{DynamicResource GlassPresentationText}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="10" Height="5.5" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,1,0,0" RenderTransformOrigin="0.5,0.5">
+                        <Path.RenderTransform>
+                          <RotateTransform x:Name="ChevronTurn" Angle="-90" />
+                        </Path.RenderTransform>
+                      </Path>
+                    </Grid>
+                  </Grid>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsChecked" Value="True">
+                      <Trigger.EnterActions>
+                        <BeginStoryboard>
+                          <Storyboard>
+                            <DoubleAnimation Storyboard.TargetName="ChevronTurn" Storyboard.TargetProperty="Angle" To="0" Duration="0:0:0.34">
+                              <DoubleAnimation.EasingFunction>
+                                <BackEase EasingMode="EaseOut" Amplitude="0.35" />
+                              </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                          </Storyboard>
+                        </BeginStoryboard>
+                      </Trigger.EnterActions>
+                      <Trigger.ExitActions>
+                        <BeginStoryboard>
+                          <Storyboard>
+                            <DoubleAnimation Storyboard.TargetName="ChevronTurn" Storyboard.TargetProperty="Angle" To="-90" Duration="0:0:0.3">
+                              <DoubleAnimation.EasingFunction>
+                                <BackEase EasingMode="EaseOut" Amplitude="0.35" />
+                              </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                          </Storyboard>
+                        </BeginStoryboard>
+                      </Trigger.ExitActions>
+                    </Trigger>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="ChevronBadge" Property="Opacity" Value="1" />
+                      <Setter TargetName="HeaderText" Property="Opacity" Value="1" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                      <Setter TargetName="HeaderText" Property="RenderTransform">
+                        <Setter.Value>
+                          <ScaleTransform ScaleX="0.985" ScaleY="0.985" />
+                        </Setter.Value>
+                      </Setter>
+                      <Setter TargetName="ChevronBadge" Property="Opacity" Value="0.75" />
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </ToggleButton.Template>
+              <ContentPresenter Content="{TemplateBinding Header}" VerticalAlignment="Center" />
+            </ToggleButton>
+            <Border x:Name="PART_BodyViewport" ClipToBounds="True">
+              <StackPanel>
+                <Border x:Name="HeaderRule" Height="1" Margin="0,8,0,0" Background="{DynamicResource GlassPresentationEdge}" Opacity="0" />
+                <ContentPresenter x:Name="PART_BodyContent" Content="{TemplateBinding Content}" Margin="0,8,0,0" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsExpanded" Value="True">
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="HeaderRule" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.24" />
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="HeaderRule" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.16" />
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.42" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>

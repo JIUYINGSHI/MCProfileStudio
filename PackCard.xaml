@@ -12,6 +12,16 @@
           <Image.ToolTip><StackPanel><local:MinecraftTextBlock MinecraftText="{Binding Name}" Foreground="White" FontWeight="SemiBold"/><Image Source="{Binding PreviewImage}" Width="160" Height="160" Stretch="Uniform" Margin="0,8,0,0"/></StackPanel></Image.ToolTip>
         </Image>
       </Border>
+      <Border VerticalAlignment="Bottom" HorizontalAlignment="Stretch" Background="#DB202020"
+              CornerRadius="0,0,4,4" IsHitTestVisible="False">
+        <Border.Style>
+          <Style TargetType="Border">
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Style.Triggers><DataTrigger Binding="{Binding Enabled}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+          </Style>
+        </Border.Style>
+        <TextBlock Text="{Binding SourceLabel}" Foreground="#EAF4FF" FontSize="10" TextAlignment="Center" Padding="1,2"/>
+      </Border>
       <Border Grid.Column="1" Margin="8,0,0,0" Height="60" VerticalAlignment="Center" CornerRadius="4" ClipToBounds="True" Background="#B91D1D1D">
         <Grid>
           <Image Source="{Binding BannerImage}" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Center" MaxHeight="60" RenderOptions.BitmapScalingMode="NearestNeighbor">

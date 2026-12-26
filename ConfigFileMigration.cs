@@ -15,16 +15,25 @@ internal static class ConfigFileMigration
         var extension = Path.GetExtension(targetPath).ToLowerInvariant();
         if (extension is not (".toml" or ".properties" or ".cfg" or ".conf" or ".yml" or ".yaml")) return false;
         var sourceLines = File.ReadAllLines(sourcePath); var targetLines = File.ReadAllLines(targetPath);
-        var source = Parse(sourceLines, extension).Where(item => item.Line != null).ToDictionary(item => item.Line!.SemanticKey, item => item.Line!.Value, StringComparer.OrdinalIgnoreCase);
+        var source = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var item in Parse(sourceLines, extension))
+        {
+            if (item.Line is not { } line) continue;
+            if (!source.TryAdd(line.SemanticKey, line.Value)) return false;
+        }
         if (source.Count == 0) return false;
         var target = Parse(targetLines, extension).ToList();
+        var matched = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < target.Count; i++)
         {
-            var parsed = target[i].Line; if (parsed == null || !source.TryGetValue(parsed.SemanticKey, out var value) || value == parsed.Value) continue;
+            var parsed = target[i].Line;
+            if (parsed == null || !source.TryGetValue(parsed.SemanticKey, out var value)) continue;
+            if (!matched.Add(parsed.SemanticKey)) return false;
+            if (value == parsed.Value) continue;
             targetLines[i] = parsed.Prefix + value + parsed.Suffix; changed++;
         }
         merged = string.Join(Environment.NewLine, targetLines) + (targetLines.Length > 0 ? Environment.NewLine : "");
-        return true;
+        return matched.Count > 0;
     }
 
     private static IEnumerable<(int Index, ParsedLine? Line)> Parse(string[] lines, string extension)

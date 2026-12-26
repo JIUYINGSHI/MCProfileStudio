@@ -49,6 +49,7 @@ public partial class MainWindow
         public string ModId { get; set; } = "";
         public string ModVersion { get; set; } = "";
         public string Loader { get; set; } = "";
+        public string MinecraftVersion { get; set; } = "";
     }
     private sealed record LocalizedConfigChoice(string Value, string Label)
     {
@@ -175,25 +176,71 @@ public partial class MainWindow
         center.Child = centerGrid; Grid.SetColumn(center, 1); modConfigsPage.Children.Add(center);
 
         var right = MakeModConfigCard();
-        var actions = new StackPanel();
-        actions.Children.Add(new TextBlock { Text = "Mod 配置方案", Foreground = Brushes.White, FontSize = 18, FontWeight = FontWeights.SemiBold });
-        actions.Children.Add(new TextBlock { Text = "每套方案保存所有 Mod 的当前草稿；切换方案会还原对应草稿。应用时可选择当前 Mod 或全部 Mod。", Foreground = new SolidColorBrush(Color.FromRgb(166, 185, 203)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 7, 0, 12) });
-        modConfigProfileCombo = new ComboBox(); modConfigProfileCombo.SelectionChanged += ModConfigProfile_SelectionChanged; actions.Children.Add(modConfigProfileCombo);
-        actions.Children.Add(new TextBlock { Text = "适用版本与加载器 [最低, 最高)", ToolTip = "最低版本包含，最高版本不包含", Foreground = new SolidColorBrush(Color.FromRgb(166, 185, 203)), Margin = new Thickness(0, 12, 0, 6) });
-        modConfigScopeCombo = new ComboBox(); modConfigScopeCombo.SelectionChanged += ModConfigScope_SelectionChanged; actions.Children.Add(modConfigScopeCombo);
-        var scopeButtons = new Grid { Margin = new Thickness(0, 7, 0, 0) }; scopeButtons.ColumnDefinitions.Add(new ColumnDefinition()); scopeButtons.ColumnDefinitions.Add(new ColumnDefinition()); var addScope = MakeActionButton("添加范围", AddModConfigScope_Click, new Thickness(0), false); var deleteScope = MakeActionButton("删除范围", DeleteModConfigScope_Click, new Thickness(6, 0, 0, 0), false); deleteScope.Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)); Grid.SetColumn(deleteScope, 1); scopeButtons.Children.Add(addScope); scopeButtons.Children.Add(deleteScope); actions.Children.Add(scopeButtons);
-        actions.Children.Add(MakeActionButton("新建配置", AddModConfigProfile_Click, new Thickness(0, 10, 0, 0)));
-        actions.Children.Add(MakeActionButton("重命名", RenameModConfigProfile_Click, new Thickness(0, 7, 0, 0), false));
-        var deleteProfile = MakeActionButton("删除当前配置", DeleteModConfigProfile_Click, new Thickness(0, 7, 0, 0), false); deleteProfile.Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)); actions.Children.Add(deleteProfile);
-        actions.Children.Add(MakeActionButton("保存全部 Mod 草稿", SaveModConfigProfile_Click, new Thickness(0, 7, 0, 0)));
-        actions.Children.Add(new TextBlock { Text = "选项显示语言", Foreground = new SolidColorBrush(Color.FromRgb(166, 185, 203)), Margin = new Thickness(0, 14, 0, 6) });
+        modConfigProfileCombo = new ComboBox();
+        modConfigProfileCombo.SelectionChanged += ModConfigProfile_SelectionChanged;
+        modConfigScopeCombo = new ComboBox();
+        modConfigScopeCombo.SelectionChanged += ModConfigScope_SelectionChanged;
         modConfigLanguageCombo = new ComboBox { ItemsSource = new[] { "中文优先", "中英双语", "English" }, SelectedItem = settings.ModConfigLanguage };
-        modConfigLanguageCombo.SelectionChanged += (_, _) => { if (modConfigLanguageCombo.SelectedItem is string language) { settings.ModConfigLanguage = language; SettingsStore.Save(settings); RenderSelectedModConfigSafely(); } }; actions.Children.Add(modConfigLanguageCombo);
-        actions.Children.Add(new Separator { Opacity = .2, Margin = new Thickness(0, 14, 0, 12) });
-        actions.Children.Add(MakeActionButton("检查迁移兼容性", PreviewModConfigMigration_Click, new Thickness(0), false));
-        actions.Children.Add(MakeActionButton("应用当前选中 Mod", ApplySelectedModConfig_Click, new Thickness(0, 7, 0, 0), false));
-        actions.Children.Add(MakeActionButton("应用全部已安装 Mod", ApplyAllModConfigs_Click, new Thickness(0, 7, 0, 0)));
-        modConfigHint = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(103, 190, 245)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 0) }; actions.Children.Add(modConfigHint);
+        modConfigLanguageCombo.SelectionChanged += (_, _) => { if (modConfigLanguageCombo.SelectedItem is string language) { settings.ModConfigLanguage = language; SettingsStore.Save(settings); RenderSelectedModConfigSafely(); } };
+        modConfigHint = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
+
+        var actions = new StackPanel();
+        var fields = new WrapPanel();
+        var fieldNames = new[] { "Mod 配置方案", "适用版本与加载器 [最低, 最高)", "选项显示语言" };
+        var selectors = new[] { modConfigProfileCombo, modConfigScopeCombo, modConfigLanguageCombo };
+        modConfigScopeCombo.ToolTip = "最低版本包含，最高版本不包含";
+        for (var index = 0; index < selectors.Length; index++)
+        {
+            var field = new StackPanel { Margin = PreviewTheme.Enabled ? new Thickness(0, 0, index < 2 ? 10 : 0, 8) : new Thickness(0, 0, 0, 8) };
+            var label = new TextBlock { Text = fieldNames[index], Margin = new Thickness(0, 0, 0, 5), TextWrapping = TextWrapping.Wrap };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "MutedTextBrush");
+            System.Windows.Automation.AutomationProperties.SetName(selectors[index], fieldNames[index]);
+            field.Children.Add(label);
+            field.Children.Add(selectors[index]);
+            if (PreviewTheme.Enabled)
+            {
+                selectors[index].Width = index == 1 ? 205 : 150;
+                fields.Children.Add(field);
+            }
+            else actions.Children.Add(field);
+        }
+        if (PreviewTheme.Enabled)
+        {
+            EnablePreviewItemRemoval<string>(modConfigProfileCombo, DeleteModConfigProfile);
+            EnablePreviewItemRemoval<CompatibilityScope>(modConfigScopeCombo, DeleteModConfigScope, scope => scope.Id != "default");
+            actions.Children.Add(fields);
+            actions.Children.Add(PreviewToolbar(
+                Action("保存 Mod 草稿", SaveModConfigProfile_Click),
+                Action("应用全部 Mod", ApplyAllModConfigs_Click, primary: true),
+                PreviewMore("Mod 配置操作",
+                    ("新建配置", AddModConfigProfile_Click), ("重命名", RenameModConfigProfile_Click),
+                    ("添加适用范围", AddModConfigScope_Click), ("检查迁移兼容性", PreviewModConfigMigration_Click),
+                    ("仅应用当前 Mod", ApplySelectedModConfig_Click),
+                    ("下次退出后自动应用 Mod 配置", (_, _) => QueueModApplication()),
+                    ("取消当前实例的待应用配置", CancelPendingApplication_Click))));
+        }
+        else
+        {
+            foreach (var button in new[]
+            {
+                Action("新建配置", AddModConfigProfile_Click), Action("重命名", RenameModConfigProfile_Click),
+                Action("删除当前配置", DeleteModConfigProfile_Click, destructive: true),
+                Action("添加范围", AddModConfigScope_Click), Action("删除范围", DeleteModConfigScope_Click, destructive: true),
+                Action("保存全部 Mod 草稿", SaveModConfigProfile_Click),
+                Action("检查迁移兼容性", PreviewModConfigMigration_Click), Action("应用当前选中 Mod", ApplySelectedModConfig_Click),
+                Action("应用全部已安装 Mod", ApplyAllModConfigs_Click, primary: true)
+            }) actions.Children.Add(button);
+        }
+        modConfigHint.SetResourceReference(TextBlock.ForegroundProperty, "MutedTextBrush");
+        actions.Children.Add(modConfigHint);
+
+        Button Action(string title, RoutedEventHandler handler, bool primary = false, bool destructive = false)
+        {
+            var button = MakeActionButton(title, handler, new Thickness(0, 0, PreviewTheme.Enabled ? 6 : 0, 6), primary);
+            if (destructive) PreviewTheme.MarkDestructive(button);
+            return button;
+        }
+
         right.Child = new ScrollViewer
         {
             Content = actions,
@@ -229,7 +276,12 @@ public partial class MainWindow
 
     private Button MakeActionButton(string text, RoutedEventHandler handler, Thickness margin, bool primary = true)
     {
-        var button = new Button { Content = text, Margin = margin, Background = new SolidColorBrush(primary ? Color.FromArgb(28, 0, 168, 255) : Color.FromArgb(18, 255, 255, 255)) };
+        var button = new Button { Content = text, Margin = margin };
+        if (PreviewTheme.Enabled)
+        {
+            if (primary) button.SetResourceReference(StyleProperty, "PreviewPrimary");
+        }
+        else button.Background = new SolidColorBrush(primary ? Color.FromArgb(28, 0, 168, 255) : Color.FromArgb(18, 255, 255, 255));
         button.Click += handler; return button;
     }
 
@@ -240,27 +292,7 @@ public partial class MainWindow
         modConfigDrafts.Clear();
         modConfigViewCache.Clear();
         modTranslationInfoCache.Clear(); modCategoryTranslationCache.Clear(); modOptionTranslationCache.Clear();
-        if (!string.IsNullOrWhiteSpace(instance))
-        {
-            var carpetDraft = DiscoverCarpetRuleConfig();
-            if (carpetDraft != null) modConfigDrafts.Add(carpetDraft);
-            foreach (var definition in SupportedModConfigs)
-            {
-                var path = Path.Combine(instance, definition.RelativePath.Replace('/', Path.DirectorySeparatorChar));
-                var installed = mods.Keys.Any(id => definition.Aliases.Any(alias => id.Contains(alias, StringComparison.OrdinalIgnoreCase))) || File.Exists(path) || Directory.Exists(path);
-                if (!installed) continue;
-                var primary = Directory.Exists(path) ? Path.Combine(path, definition.PrimaryJson) : path;
-                if (!File.Exists(primary)) continue;
-                if (!TryReadEditableJsonObject(primary, out var json)) continue;
-                var draft = new ModConfigDraft { Definition = definition, SourcePath = path, Json = json, IsDetected = true };
-                draft.ConfigFiles.AddRange(Directory.Exists(path) ? Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories).Where(IsSupportedConfigFile) : [path]);
-                foreach (var hotkey in DiscoverHotkeyNames(definition)) draft.DiscoveredHotkeys.Add(hotkey);
-                foreach (var option in DiscoverBooleanOptions(definition, json)) draft.DiscoveredOptions.Add(option);
-                modConfigDrafts.Add(draft);
-            }
-            var coveredIds = modConfigDrafts.SelectMany(draft => draft.Definition.Aliases.Append(draft.Definition.Id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var dynamicDraft in DiscoverAdditionalModConfigs(coveredIds)) modConfigDrafts.Add(dynamicDraft);
-        }
+        if (!string.IsNullOrWhiteSpace(instance)) modConfigDrafts.AddRange(DiscoverModConfigDrafts(instance, mods));
         modConfigDrafts.Sort((left, right) => string.Compare(left.Definition.DisplayName, right.Definition.DisplayName, StringComparison.CurrentCultureIgnoreCase));
         modConfigModList.ItemsSource = null; modConfigModList.ItemsSource = modConfigDrafts;
         if (modConfigDrafts.Count > 0)
@@ -272,27 +304,67 @@ public partial class MainWindow
         LoadModConfigProfileDraft();
     }
 
-    private IEnumerable<ModConfigDraft> DiscoverAdditionalModConfigs(HashSet<string> coveredIds)
+    private IEnumerable<ModConfigDraft> DiscoverModConfigDrafts(string targetInstance, Dictionary<string, ModInfo> installedMods, bool includeEditors = true)
     {
-        var roots = EnumerateConfigRoots(instance).ToList(); if (roots.Count == 0) yield break;
+            var discovered = new List<ModConfigDraft>();
+            var carpetDraft = DiscoverCarpetRuleConfig(targetInstance, installedMods);
+            if (carpetDraft != null) discovered.Add(carpetDraft);
+            foreach (var definition in SupportedModConfigs)
+            {
+                var path = Path.Combine(targetInstance, definition.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                var installed = installedMods.Keys.Any(id => definition.Aliases.Any(alias => id.Contains(alias, StringComparison.OrdinalIgnoreCase))) || File.Exists(path) || Directory.Exists(path);
+                if (!installed) continue;
+                var primary = Directory.Exists(path) ? Path.Combine(path, definition.PrimaryJson) : path;
+                if (!File.Exists(primary)) continue;
+                if (!TryReadEditableJsonObject(primary, out var json)) continue;
+                var draft = new ModConfigDraft { Definition = definition, SourcePath = path, Json = json, IsDetected = true };
+                draft.ConfigFiles.AddRange(Directory.Exists(path) ? Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories).Where(IsSupportedConfigFile) : [path]);
+                if (includeEditors)
+                {
+                    draft.DiscoveredHotkeys.AddRange(DiscoverHotkeyNames(definition));
+                    draft.DiscoveredOptions.AddRange(DiscoverBooleanOptions(definition, json));
+                }
+                discovered.Add(draft);
+            }
+            var coveredIds = discovered.SelectMany(draft => draft.Definition.Aliases.Append(draft.Definition.Id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return discovered.Concat(DiscoverAdditionalModConfigs(coveredIds, targetInstance, installedMods, includeEditors));
+    }
+
+    private IEnumerable<ModConfigDraft> DiscoverAdditionalModConfigs(HashSet<string> coveredIds, string targetInstance,
+        Dictionary<string, ModInfo> installedMods, bool includeEditors)
+    {
+        var roots = EnumerateConfigRoots(targetInstance).ToList(); if (roots.Count == 0) yield break;
         var files = roots.SelectMany(root => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(IsSupportedConfigFile).Select(file => (Root: root, File: file))).ToList();
-        foreach (var mod in mods.Values.Where(mod => mod.Id != "minecraft" && !coveredIds.Any(id => ModIdMatches(id, mod.Id))))
+        var parsedConfigs = new Dictionary<string, (JsonObject? Json, bool Editable)>(StringComparer.OrdinalIgnoreCase);
+        (JsonObject? Json, bool Editable) ReadConfig(string path)
+        {
+            if (!Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)) return (null, false);
+            if (parsedConfigs.TryGetValue(path, out var cached)) return cached;
+            TryReadJsonObject(path, out var json);
+            var result = (json, ContainsEditableConfigValue(json));
+            parsedConfigs[path] = result;
+            return result;
+        }
+        foreach (var mod in installedMods.Values.Where(mod => mod.Id != "minecraft" && !coveredIds.Any(id => ModIdMatches(id, mod.Id))))
         {
             var matches = files.Select(item => (item.Root, item.File, Score: ScoreConfigPath(item.Root, item.File, mod))).Where(item => item.Score > 0).OrderByDescending(item => item.Score).ThenBy(item => item.File.Length).ToList();
             if (matches.Count == 0) continue;
-            var editable = matches.Where(item => Path.GetExtension(item.File).Equals(".json", StringComparison.OrdinalIgnoreCase) && TryReadEditableJsonObject(item.File, out _)).ToList();
+            var editable = matches.Where(item => ReadConfig(item.File).Editable).ToList();
             var primary = editable.Count > 0 ? editable[0].File : matches[0].File; var bestScore = editable.Count > 0 ? editable[0].Score : matches[0].Score;
             var selected = matches.Where(item => item.Score >= Math.Max(55, bestScore - 15)).Select(item => item.File).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (!selected.Contains(primary, StringComparer.OrdinalIgnoreCase)) selected.Insert(0, primary);
-            TryReadJsonObject(primary, out var json);
+            var (json, _) = ReadConfig(primary);
             var commonDirectory = selected.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1 && !roots.Contains(Path.GetDirectoryName(primary)!, StringComparer.OrdinalIgnoreCase) ? Path.GetDirectoryName(primary)! : primary;
-            var relative = Path.GetRelativePath(instance, commonDirectory).Replace('\\', '/');
+            var relative = Path.GetRelativePath(targetInstance, commonDirectory).Replace('\\', '/');
             var primaryName = Directory.Exists(commonDirectory) ? Path.GetFileName(primary) : "";
             var definition = new ModConfigDefinition(mod.Id, mod.ChineseName, mod.EnglishName, relative, primaryName, [mod.Id]);
-            var draft = new ModConfigDraft { Definition = definition, SourcePath = commonDirectory, Json = json, IsDetected = true, IsAutoDiscovered = true, IsReadOnlyFormat = json == null };
+            var draft = new ModConfigDraft { Definition = definition, SourcePath = commonDirectory, Json = json == null ? null : (JsonObject)json.DeepClone(), IsDetected = true, IsAutoDiscovered = true, IsReadOnlyFormat = json == null };
             draft.ConfigFiles.AddRange(selected);
-            foreach (var hotkey in DiscoverHotkeyNames(definition)) draft.DiscoveredHotkeys.Add(hotkey);
-            foreach (var option in DiscoverBooleanOptions(definition, json)) draft.DiscoveredOptions.Add(option);
+            if (includeEditors)
+            {
+                draft.DiscoveredHotkeys.AddRange(DiscoverHotkeyNames(definition));
+                draft.DiscoveredOptions.AddRange(DiscoverBooleanOptions(definition, json));
+            }
             yield return draft;
         }
     }
@@ -330,10 +402,20 @@ public partial class MainWindow
 
     private static bool TryReadJsonObject(string path, out JsonObject? json)
     {
-        try { json = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; return json != null; } catch { json = null; return false; }
+        json = null;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            json = JsonNode.Parse(stream, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false }) as JsonObject;
+            return json != null;
+        }
+        catch (JsonException ex) { AppLog.Error($"已跳过无法解析的 Mod 配置：{path}", ex); }
+        catch (IOException ex) { AppLog.Error($"无法读取 Mod 配置：{path}", ex); }
+        catch (UnauthorizedAccessException ex) { AppLog.Error($"无法访问 Mod 配置：{path}", ex); }
+        return false;
     }
 
-    private static bool TryReadEditableJsonObject(string path, out JsonObject? json)
+    internal static bool TryReadEditableJsonObject(string path, out JsonObject? json)
     {
         if (!TryReadJsonObject(path, out json) || json == null) return false;
         return ContainsEditableConfigValue(json);
@@ -433,7 +515,7 @@ public partial class MainWindow
         var discovered = draft.DiscoveredHotkeys.Where(key => !existingHotkeys.Contains(key)).Where(key => search.Length == 0 || TranslateConfigOption(draft, "Hotkeys", key).Label.Contains(search, StringComparison.OrdinalIgnoreCase) || key.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
         if (discovered.Count > 0)
         {
-            var category = draft.Definition.Id == "tweakeroo" && draft.Json.ContainsKey("GenericHotkeys") ? "GenericHotkeys" : "Hotkeys";
+            var category = DiscoveredHotkeyCategory(draft.Json, draft.Definition.Id);
             if (!categoryPanels.TryGetValue(category, out var panel)) categoryPanels[category] = panel = new StackPanel { Margin = new Thickness(4) };
             foreach (var key in discovered) panel.Children.Add(BuildDiscoveredHotkeyRow(draft, key));
         }
@@ -609,34 +691,67 @@ public partial class MainWindow
         var initialBinding = owner[key]?.GetValue<string>();
         var button = new Button { Content = HotkeyDisplay(initialBinding), ToolTip = HotkeyDisplay(initialBinding), MinWidth = 112, Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)), Foreground = Brushes.White, HorizontalContentAlignment = HorizontalAlignment.Center };
         var capturing = false;
-        button.Click += (_, _) => { capturing = true; button.Content = "请按下组合键…"; button.Focus(); Keyboard.Focus(button); };
+        Key? pendingModifier = null;
+        void FinishHotkey(string binding)
+        {
+            owner[key] = binding; button.Content = HotkeyDisplay(binding); button.ToolTip = button.Content;
+            if (ReferenceEquals(mouseBindingCapture?.Owner, button)) mouseBindingCapture = null;
+            capturing = false; pendingModifier = null; MarkModConfigDraftChanged();
+        }
+        void CancelHotkey()
+        {
+            if (ReferenceEquals(mouseBindingCapture?.Owner, button)) mouseBindingCapture = null;
+            capturing = false;
+            pendingModifier = null;
+            button.Content = HotkeyDisplay(owner[key]?.GetValue<string>());
+            button.ToolTip = button.Content;
+        }
+        void BindWithModifiers(string? code)
+        {
+            pendingModifier = null;
+            var main = MinecraftKeyCodes.ToMaliBinding(code);
+            if (main == null) { button.Content = "不支持此按键，请重新按键…"; return; }
+            var modifiers = new[] { Key.LeftCtrl, Key.RightCtrl, Key.LeftShift, Key.RightShift, Key.LeftAlt, Key.RightAlt };
+            var parts = modifiers.Where(Keyboard.IsKeyDown).Select(modifier => MinecraftKeyCodes.ToMali(modifier));
+            FinishHotkey(string.Join(',', parts.Append(main)));
+        }
+        TrackBindingMouseInput(button, CancelHotkey);
+        button.Click += (_, _) =>
+        {
+            capturing = true;
+            pendingModifier = null;
+            mouseBindingCapture = (button, BindWithModifiers);
+            button.Content = "按下组合键或鼠标键…";
+            button.Focus();
+            Keyboard.Focus(button);
+        };
         button.PreviewKeyDown += (_, e) =>
         {
             if (!capturing) return; e.Handled = true; var pressed = e.Key == Key.System ? e.SystemKey : e.Key;
-            if (pressed is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift or Key.LeftAlt or Key.RightAlt) { button.Content = "继续按主键…"; return; }
-            if (pressed == Key.Escape) { capturing = false; button.Content = HotkeyDisplay(owner[key]?.GetValue<string>()); button.ToolTip = button.Content; return; }
-            var parts = new List<string>();
-            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) parts.Add("LEFT_CONTROL");
-            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) parts.Add("LEFT_SHIFT");
-            if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0) parts.Add("LEFT_ALT");
-            var main = ToMaliKey(pressed); if (!parts.Contains(main, StringComparer.OrdinalIgnoreCase)) parts.Add(main);
-            var binding = string.Join(',', parts); owner[key] = binding; button.Content = HotkeyDisplay(binding); button.ToolTip = button.Content; capturing = false; MarkModConfigDraftChanged();
+            if (MinecraftKeyCodes.IsModifier(pressed)) { pendingModifier = pressed; button.Content = "继续按主键，或松开绑定修饰键…"; return; }
+            if (pressed == Key.Escape) { CancelHotkey(); return; }
+            BindWithModifiers(CapturedMinecraftKey(pressed));
+        };
+        button.PreviewKeyUp += (_, e) =>
+        {
+            var pressed = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (capturing && pressed == Key.PrintScreen)
+            {
+                e.Handled = true;
+                BindWithModifiers(CapturedMinecraftKey(pressed));
+                return;
+            }
+            if (!capturing || pendingModifier != pressed) return;
+            e.Handled = true;
+            if (MinecraftKeyCodes.ToMaliBinding(CapturedMinecraftKey(pressed)) is { } binding) FinishHotkey(binding);
         };
         grid.Children.Add(button);
         var clear = new Button { Content = "×", ToolTip = "清除热键", Padding = new Thickness(0), Margin = new Thickness(6, 0, 0, 0), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)) };
-        clear.Click += (_, _) => { owner[key] = ""; button.Content = "NONE"; button.ToolTip = "NONE"; capturing = false; MarkModConfigDraftChanged(); }; Grid.SetColumn(clear, 1); grid.Children.Add(clear); return grid;
+        clear.Click += (_, _) => FinishHotkey(""); Grid.SetColumn(clear, 1); grid.Children.Add(clear); return grid;
     }
 
     private static string HotkeyDisplay(string? value) => string.IsNullOrWhiteSpace(value) ? "NONE" : value.Replace("LEFT_CONTROL", "Ctrl").Replace("RIGHT_CONTROL", "RCtrl").Replace("LEFT_SHIFT", "Shift").Replace("RIGHT_SHIFT", "RShift").Replace("LEFT_ALT", "Alt").Replace("RIGHT_ALT", "RAlt").Replace("KP_", "Num ").Replace(',', '+');
 
-    private static string ToMaliKey(Key key) => key switch
-    {
-        Key.LeftCtrl => "LEFT_CONTROL", Key.RightCtrl => "RIGHT_CONTROL", Key.LeftShift => "LEFT_SHIFT", Key.RightShift => "RIGHT_SHIFT", Key.LeftAlt => "LEFT_ALT", Key.RightAlt => "RIGHT_ALT",
-        >= Key.NumPad0 and <= Key.NumPad9 => "KP_" + ((int)key - (int)Key.NumPad0), Key.Add => "KP_ADD", Key.Subtract => "KP_SUBTRACT", Key.Multiply => "KP_MULTIPLY", Key.Divide => "KP_DIVIDE", Key.Decimal => "KP_DECIMAL",
-        Key.PageUp => "PAGE_UP", Key.PageDown => "PAGE_DOWN", Key.CapsLock => "CAPS_LOCK", Key.NumLock => "NUM_LOCK", Key.Scroll => "SCROLL_LOCK", Key.PrintScreen => "PRINT_SCREEN",
-        Key.Oem1 => "SEMICOLON", Key.Oem2 => "SLASH", Key.Oem3 => "GRAVE_ACCENT", Key.Oem4 => "LEFT_BRACKET", Key.Oem5 => "BACKSLASH", Key.Oem6 => "RIGHT_BRACKET", Key.Oem7 => "APOSTROPHE", Key.OemComma => "COMMA", Key.OemPeriod => "PERIOD", Key.OemMinus => "MINUS", Key.OemPlus => "EQUAL",
-        Key.Return => "ENTER", Key.Back => "BACKSPACE", Key.Space => "SPACE", Key.Escape => "ESCAPE", _ => key.ToString().ToUpperInvariant()
-    };
 
     private FrameworkElement BuildDiscoveredHotkeyRow(ModConfigDraft draft, string key)
     {
@@ -938,18 +1053,28 @@ public partial class MainWindow
         var oldPath = Path.Combine(ModConfigProfilesRoot, SafeProfileName(old)); var newPath = Path.Combine(ModConfigProfilesRoot, SafeProfileName(name)); if (Directory.Exists(oldPath) && !Directory.Exists(newPath)) Directory.Move(oldPath, newPath); if (settings.ModConfigScopes.Remove(old, out var scopes)) settings.ModConfigScopes[name] = scopes; if (settings.ActiveModConfigScopeIds.Remove(old, out var scopeId)) settings.ActiveModConfigScopeIds[name] = scopeId; settings.ActiveModConfigProfile = name; SettingsStore.Save(settings); RefreshModConfigProfiles(); RefreshModConfigScopeSelector();
     }
 
-    private void DeleteModConfigProfile_Click(object sender, RoutedEventArgs e)
+    private void DeleteModConfigProfile_Click(object sender, RoutedEventArgs e) => DeleteModConfigProfile(settings.ActiveModConfigProfile);
+
+    private void DeleteModConfigProfile(string name)
     {
         var names = Directory.Exists(ModConfigProfilesRoot)
             ? Directory.EnumerateDirectories(ModConfigProfilesRoot).Select(Path.GetFileName).Where(name => !string.IsNullOrWhiteSpace(name)).Cast<string>().Append(settings.ActiveModConfigProfile).Distinct(StringComparer.OrdinalIgnoreCase).Order().ToList()
             : [settings.ActiveModConfigProfile];
         if (names.Count <= 1) { AppDialog.Show(this, "至少需要保留一套 Mod 配置。", "无法删除", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        var name = settings.ActiveModConfigProfile; if (AppDialog.Show(this, $"确定删除 Mod 配置“{name}”及其已保存的全部草稿吗？", "删除 Mod 配置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (!names.Contains(name, StringComparer.OrdinalIgnoreCase)) return;
+        if (AppDialog.Show(this, $"确定删除 Mod 配置“{name}”及其已保存的全部草稿吗？", "删除 Mod 配置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         try
         {
             var path = Path.Combine(ModConfigProfilesRoot, SafeProfileName(name));
             if (Directory.Exists(path)) { MakeTreeWritable(path); Directory.Delete(path, true); }
-            settings.ModConfigScopes.Remove(name); settings.ActiveModConfigScopeIds.Remove(name); settings.ActiveModConfigProfile = names.First(candidate => !candidate.Equals(name, StringComparison.OrdinalIgnoreCase)); SettingsStore.Save(settings); RefreshModConfigProfiles(); RefreshModConfigScopeSelector(true); RefreshModConfigPage(); StatusText.Text = $"已删除 Mod 配置：{name}";
+            var active = name.Equals(settings.ActiveModConfigProfile, StringComparison.OrdinalIgnoreCase);
+            settings.ModConfigScopes.Remove(name);
+            settings.ActiveModConfigScopeIds.Remove(name);
+            if (active) settings.ActiveModConfigProfile = names.First(candidate => !candidate.Equals(name, StringComparison.OrdinalIgnoreCase));
+            SettingsStore.Save(settings);
+            RefreshModConfigProfiles();
+            if (active) { RefreshModConfigScopeSelector(true); RefreshModConfigPage(); }
+            StatusText.Text = $"已删除 Mod 配置：{name}";
         }
         catch (Exception ex)
         {
@@ -960,16 +1085,28 @@ public partial class MainWindow
     private void SaveModConfigProfile_Click(object sender, RoutedEventArgs e)
     {
         if (modConfigDrafts.Count == 0) return;
+        var root = EditingModConfigProfileRoot;
+        var staged = root + $".staged-{Guid.NewGuid():N}";
+        var previous = root + $".previous-{Guid.NewGuid():N}";
         try
         {
-            var root = EditingModConfigProfileRoot; Directory.CreateDirectory(root);
+            if (Directory.Exists(root)) CopyDirectory(root, staged);
+            else Directory.CreateDirectory(staged);
             var environment = DetectInstanceEnvironment();
             var manifest = new ModConfigProfileManifest { MinecraftVersion = environment.Version, Loader = environment.Loader };
+            var oldManifest = ReadModConfigManifest(root);
+            if (oldManifest != null)
+                foreach (var item in oldManifest.Mods)
+                {
+                    if (string.IsNullOrWhiteSpace(item.Value.MinecraftVersion))
+                        item.Value.MinecraftVersion = oldManifest.MinecraftVersion;
+                    manifest.Mods[item.Key] = item.Value;
+                }
             foreach (var draft in modConfigDrafts)
             {
                 var installedMod = FindInstalledMod(draft.Definition);
-                manifest.Mods[draft.Definition.Id] = new ModConfigProfileMod { ModId = installedMod?.Id ?? draft.Definition.Id, ModVersion = installedMod?.Version ?? "", Loader = environment.Loader };
-                var destination = Path.Combine(root, draft.Definition.Id);
+                manifest.Mods[draft.Definition.Id] = new ModConfigProfileMod { ModId = installedMod?.Id ?? draft.Definition.Id, ModVersion = installedMod?.Version ?? "", Loader = environment.Loader, MinecraftVersion = environment.Version };
+                var destination = Path.Combine(staged, draft.Definition.Id);
                 if (Directory.Exists(destination)) { MakeTreeWritable(destination); Directory.Delete(destination, true); }
                 Directory.CreateDirectory(destination);
                 if (draft.CarpetRules != null)
@@ -996,24 +1133,42 @@ public partial class MainWindow
                 var primary = draft.Definition.PrimaryJson.Length > 0 ? Path.Combine(destination, draft.Definition.PrimaryJson) : Path.Combine(destination, Path.GetFileName(draft.SourcePath));
                 if (draft.Json != null) WriteDraftJson(draft, primary);
             }
-            File.WriteAllText(Path.Combine(root, "profile-manifest.json"), JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
-            SettingsStore.Save(settings); RefreshModConfigProfiles(); modConfigProfileDirty = false; StatusText.Text = $"已保存 Mod 配置：{settings.ActiveModConfigProfile}";
+            File.WriteAllText(Path.Combine(staged, "profile-manifest.json"), JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
+            SettingsStore.Save(settings);
+            if (Directory.Exists(root)) Directory.Move(root, previous);
+            try { Directory.Move(staged, root); }
+            catch
+            {
+                if (Directory.Exists(previous)) Directory.Move(previous, root);
+                throw;
+            }
+            DeleteModConfigStagingDirectory(previous);
+            RefreshModConfigProfiles(); modConfigProfileDirty = false; StatusText.Text = $"已保存 Mod 配置：{settings.ActiveModConfigProfile}";
         }
         catch (Exception ex)
         {
             StatusText.Text = "保存 Mod 配置草稿失败，原配置未被修改";
             AppDialog.Show($"保存 Mod 配置草稿失败：\n{ex.Message}\n\n游戏实例中的原配置没有被修改。", "保存失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+        finally { DeleteModConfigStagingDirectory(staged); }
+    }
+
+    private static void DeleteModConfigStagingDirectory(string directory)
+    {
+        try
+        {
+            if (!Directory.Exists(directory)) return;
+            MakeTreeWritable(directory);
+            Directory.Delete(directory, true);
+        }
+        catch (IOException ex) { AppLog.Error("清理 Mod 配置临时目录失败", ex); }
+        catch (UnauthorizedAccessException ex) { AppLog.Error("清理 Mod 配置临时目录失败", ex); }
     }
 
     private static void WriteDraftJson(ModConfigDraft draft, string target)
     {
         if (draft.Json == null) return;
-        if (draft.HotkeyOverrides.Count > 0)
-        {
-            var hotkeys = draft.Json["Hotkeys"] as JsonObject ?? new JsonObject(); draft.Json["Hotkeys"] = hotkeys;
-            foreach (var item in draft.HotkeyOverrides) hotkeys[item.Key] = new JsonObject { ["keys"] = item.Value?.DeepClone() };
-        }
+        StoreDiscoveredHotkeys(draft.Json, draft.Definition.Id, draft.HotkeyOverrides);
         foreach (var item in draft.BooleanOverrides)
         {
             var option = draft.DiscoveredOptions.FirstOrDefault(candidate => candidate.Key.Equals(item.Key, StringComparison.OrdinalIgnoreCase)); if (option == null) continue;
@@ -1023,6 +1178,21 @@ public partial class MainWindow
         }
         MakeFileWritable(target);
         File.WriteAllText(target, draft.Json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private static string DiscoveredHotkeyCategory(JsonObject config, string modId) =>
+        modId == "tweakeroo" && config.ContainsKey("GenericHotkeys") ? "GenericHotkeys" : "Hotkeys";
+
+    internal static void StoreDiscoveredHotkeys(JsonObject config, string modId, JsonObject overrides)
+    {
+        if (overrides.Count == 0) return;
+        var category = DiscoveredHotkeyCategory(config, modId);
+        if (config[category] is not JsonObject hotkeys) config[category] = hotkeys = new JsonObject();
+        foreach (var item in overrides)
+        {
+            if (hotkeys[item.Key] is not JsonObject binding) hotkeys[item.Key] = binding = new JsonObject();
+            binding["keys"] = item.Value?.DeepClone();
+        }
     }
 
     private static void MakeFileWritable(string path)
@@ -1057,11 +1227,11 @@ public partial class MainWindow
                 var source = Directory.Exists(draft.SourcePath) ? Path.Combine(draft.SourcePath, draft.Definition.PrimaryJson) : draft.SourcePath;
                 var profileFile = Path.Combine(root, draft.Definition.Id, "files", Path.GetRelativePath(instance, source));
                 if (!File.Exists(profileFile)) profileFile = Path.Combine(root, draft.Definition.Id, "files", Path.GetRelativePath(Path.Combine(instance, "config"), source));
-                if (File.Exists(profileFile)) try { draft.Json = JsonNode.Parse(File.ReadAllText(profileFile)) as JsonObject; } catch { }
+                if (File.Exists(profileFile) && TryReadJsonObject(profileFile, out var profileJson)) draft.Json = profileJson;
                 continue;
             }
             var folder = Path.Combine(root, draft.Definition.Id); var primary = draft.Definition.PrimaryJson.Length > 0 ? Path.Combine(folder, draft.Definition.PrimaryJson) : Path.Combine(folder, Path.GetFileName(draft.SourcePath));
-            if (!File.Exists(primary)) continue; try { draft.Json = JsonNode.Parse(File.ReadAllText(primary)) as JsonObject; } catch { }
+            if (File.Exists(primary) && TryReadJsonObject(primary, out var primaryJson)) draft.Json = primaryJson;
         }
         RenderSelectedModConfigSafely();
         StatusText.Text = profileExists ? $"已还原 Mod 配置草稿：{settings.ActiveModConfigProfile}" : $"配置尚未保存，当前显示实例默认值：{settings.ActiveModConfigProfile}";
@@ -1069,14 +1239,14 @@ public partial class MainWindow
 
     private void ApplySelectedModConfig_Click(object sender, RoutedEventArgs e)
     {
-        if (modConfigModList?.SelectedItem is ModConfigDraft draft) ApplyModConfigProfile([draft]);
+        if (modConfigModList?.SelectedItem is ModConfigDraft draft) ApplyModConfigProfile(draft.Definition.Id);
     }
 
-    private void ApplyAllModConfigs_Click(object sender, RoutedEventArgs e) => ApplyModConfigProfile(modConfigDrafts);
+    private void ApplyAllModConfigs_Click(object sender, RoutedEventArgs e) => ApplyModConfigProfile();
 
     private void PreviewModConfigMigration_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(instance)) return;
+        if (string.IsNullOrWhiteSpace(instance) || isApplying) return;
         var profileRoot = ResolvedModConfigProfileRoot; var manifest = ReadModConfigManifest(profileRoot); var environment = DetectInstanceEnvironment();
         var exact = 0; var semantic = 0; var structured = 0; var skipped = 0; var details = new List<string>();
         foreach (var draft in modConfigDrafts)
@@ -1096,34 +1266,68 @@ public partial class MainWindow
         AppDialog.Show(this, header + "\n\n" + string.Join("\n", details.Take(20)) + (details.Count > 20 ? $"\n…另有 {details.Count - 20} 项" : ""), "迁移兼容性检查", MessageBoxButton.OK, skipped > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
     }
 
-    private void ApplyModConfigProfile(IEnumerable<ModConfigDraft> drafts)
+    private bool ApplyModConfigProfile(string? selectedModId = null, PendingModApplication? pending = null, string? queuedInstance = null)
     {
-        if (string.IsNullOrWhiteSpace(instance)) return;
+        var targetInstance = queuedInstance ?? instance;
+        if (string.IsNullOrWhiteSpace(targetInstance) || isApplying) return false;
         ModConfigApplySnapshot? snapshot = null;
         try
         {
             EnsureMinecraftClientClosedBeforeApplying();
-            snapshot = new ModConfigApplySnapshot(Path.Combine(SettingsStore.Root, "backups", $"mod-config-{DateTime.Now:yyyyMMdd-HHmmss}")); activeModConfigSnapshot = snapshot;
-            var profileRoot = ResolvedModConfigProfileRoot; var applied = 0; var merged = 0; var skipped = 0;
+            if (pending == null && !MinecraftConfig.HasInitializedClientOptions(MinecraftConfig.ReadOptions(targetInstance)))
+            {
+                StatusText.Text = "等待 Minecraft 首次初始化";
+                if (pending == null && AppDialog.Show(this, "是否在首次正常退出后自动应用已保存的 Mod 方案？", "实例尚未初始化",
+                        MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                    QueueModApplication(selectedModId);
+                return false;
+            }
+            var targetMods = MinecraftConfig.ScanMods(targetInstance);
+            if (pending == null && !modConfigProfileDirty)
+            {
+                mods = targetMods;
+                RefreshModConfigPage();
+            }
+            var detected = pending == null ? modConfigDrafts : DiscoverModConfigDrafts(targetInstance, targetMods, includeEditors: false).ToList();
+            var drafts = detected.Where(draft => selectedModId == null || draft.Definition.Id == selectedModId);
+            snapshot = new ModConfigApplySnapshot(Path.Combine(SettingsStore.Root, "backups", $"mod-config-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}")); activeModConfigSnapshot = snapshot;
+            var targetEnvironment = DetectInstanceEnvironment(targetInstance, targetMods);
+            var selectedScope = pending == null ? ResolveModConfigScope() : CompatibilityScopes.Resolve(pending.Scopes, targetEnvironment.Version, targetEnvironment.Loader);
+            var profileRoot = pending == null ? ResolvedModConfigProfileRoot : pending.ScopeRoot(PendingDirectory, selectedScope);
+            var applied = 0; var merged = 0; var skipped = 0;
+            var missing = 0;
+            bool TryApplyExisting(string source, string target, bool exact, string id, ModInfo? mod, out bool wasMerged)
+            {
+                wasMerged = false;
+                if (!File.Exists(target)) { missing++; return false; }
+                if (TryApplyVersionAwareConfigFile(source, target, exact, id, mod, out wasMerged)) return true;
+                skipped++;
+                return false;
+            }
             var manifest = ReadModConfigManifest(profileRoot);
-            var targetEnvironment = DetectInstanceEnvironment();
+            var configRoots = EnumerateConfigRoots(targetInstance)
+                .Concat([Path.Combine(targetInstance, "config"), Path.Combine(targetInstance, "defaultconfigs")])
+                .Select(root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar).ToArray();
             foreach (var draft in drafts)
             {
                 var source = Path.Combine(profileRoot, draft.Definition.Id); if (!Directory.Exists(source) || !draft.IsDetected) continue;
-                var installedMod = FindInstalledMod(draft.Definition);
+                var installedMod = FindInstalledMod(draft.Definition, targetMods);
                 if (installedMod == null && draft.CarpetRules == null) { skipped++; continue; }
                 ModConfigProfileMod? sourceMod = null;
                 manifest?.Mods.TryGetValue(draft.Definition.Id, out sourceMod);
                 var exactModId = sourceMod != null && DefinitionMatchesInstalled(sourceMod.ModId, installedMod);
                 var exactModVersion = sourceMod != null && !string.IsNullOrWhiteSpace(sourceMod.ModVersion) && sourceMod.ModVersion.Equals(installedMod?.Version, StringComparison.OrdinalIgnoreCase);
                 var exactLoader = sourceMod != null && !string.IsNullOrWhiteSpace(sourceMod.Loader) && sourceMod.Loader.Equals(targetEnvironment.Loader, StringComparison.OrdinalIgnoreCase);
-                var exactCompatibility = exactModId && exactModVersion && exactLoader;
+                var recordedMinecraft = string.IsNullOrWhiteSpace(sourceMod?.MinecraftVersion) ? manifest?.MinecraftVersion : sourceMod.MinecraftVersion;
+                var exactMinecraft = !string.IsNullOrWhiteSpace(recordedMinecraft)
+                    && recordedMinecraft.Equals(targetEnvironment.Version, StringComparison.OrdinalIgnoreCase);
+                var exactCompatibility = exactModId && exactModVersion && exactLoader && exactMinecraft;
                 if (draft.CarpetRules != null)
                 {
                     var profileFile = Path.Combine(source, "carpet-rules.json");
                     if (!File.Exists(profileFile)) continue;
                     LoadCarpetRuleProfile(draft.CarpetRules, profileFile);
-                    ApplyCarpetRuleProfile(draft.CarpetRules);
+                    ApplyCarpetRuleProfile(draft.CarpetRules, targetInstance);
                     applied++;
                     continue;
                 }
@@ -1134,9 +1338,13 @@ public partial class MainWindow
                     foreach (var profileFile in Directory.EnumerateFiles(filesRoot, "*", SearchOption.AllDirectories))
                     {
                         var relative = Path.GetRelativePath(filesRoot, profileFile);
-                        var target = manifest is { FormatVersion: >= 2 } ? Path.Combine(instance, relative) : Path.Combine(instance, "config", relative);
-                        if (TryApplyVersionAwareConfigFile(profileFile, target, exactCompatibility, draft.Definition.Id, installedMod, out var wasMerged)) { modApplied = true; if (wasMerged) merged++; }
-                        else skipped++;
+                        var target = manifest is { FormatVersion: >= 2 } ? Path.Combine(targetInstance, relative) : Path.Combine(targetInstance, "config", relative);
+                        if (!IsSupportedConfigFile(target) || !configRoots.Any(root => Path.GetFullPath(target).StartsWith(root, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            skipped++;
+                            continue;
+                        }
+                        if (TryApplyExisting(profileFile, target, exactCompatibility, draft.Definition.Id, installedMod, out var wasMerged)) { modApplied = true; if (wasMerged) merged++; }
                     }
                     if (modApplied) applied++; continue;
                 }
@@ -1147,35 +1355,51 @@ public partial class MainWindow
                     {
                         if (Path.GetFileName(profileFile).Equals("profile-manifest.json", StringComparison.OrdinalIgnoreCase)) continue;
                         var target = Path.Combine(draft.SourcePath, Path.GetRelativePath(source, profileFile));
-                        if (TryApplyVersionAwareConfigFile(profileFile, target, exactCompatibility, draft.Definition.Id, installedMod, out var wasMerged)) { knownModApplied = true; if (wasMerged) merged++; }
-                        else skipped++;
+                        if (TryApplyExisting(profileFile, target, exactCompatibility, draft.Definition.Id, installedMod, out var wasMerged)) { knownModApplied = true; if (wasMerged) merged++; }
                     }
                 }
                 else
                 {
                     var profileFile = Path.Combine(source, Path.GetFileName(draft.SourcePath)); if (!File.Exists(profileFile)) continue;
-                    if (!TryApplyVersionAwareConfigFile(profileFile, draft.SourcePath, exactCompatibility, draft.Definition.Id, installedMod, out var wasMerged)) { skipped++; continue; }
+                    if (!TryApplyExisting(profileFile, draft.SourcePath, exactCompatibility, draft.Definition.Id, installedMod, out var wasMerged)) continue;
                     knownModApplied = true;
                     if (wasMerged) merged++;
                 }
                 if (knownModApplied) applied++;
             }
-            var selectedScope = ResolveModConfigScope(); StatusText.Text = $"已按“{selectedScope.Name}”适配 {applied} 个 Mod 配置；字段合并 {merged} 个文件，跳过 {skipped} 个不兼容文件";
-            ShowToast("Mod 配置已适配", skipped == 0 ? $"{selectedScope.Name} · 共 {applied} 个 Mod。" : $"{selectedScope.Name} · {applied} 个 Mod，跳过 {skipped} 个不兼容文件。", true, 3600);
+            if (detected.Count == 0)
+            {
+                StatusText.Text = "还没有检测到可编辑的 Mod 配置";
+                ShowToast("还没有检测到 Mod 配置", "部分 Mod 要在游戏中打开设置或进入世界后才生成配置。生成后退出游戏，再直接点应用。", false, 5200);
+            }
+            else
+            {
+                StatusText.Text = $"已按“{selectedScope.Name}”适配 {applied} 个 Mod，合并 {merged} 个文件，{missing} 个尚未生成，{skipped} 个不兼容";
+                var detail = missing > 0 ? $"{missing} 个目标文件尚未生成。请在游戏内触发生成，退出后再应用。" : $"跳过 {skipped} 个不兼容文件。";
+                ShowToast(applied == 0 ? "没有可应用的 Mod 配置" : "Mod 配置已适配",
+                    $"{selectedScope.Name} · 已应用 {applied} 个 Mod。{detail}", applied > 0, 5200);
+            }
             activeModConfigSnapshot = null;
+            return applied > 0;
         }
         catch (Exception ex)
         {
-            try { snapshot?.Rollback(); } catch (Exception rollbackError) { ex = new AggregateException(ex, rollbackError); }
+            var rollbackFailed = false;
+            try { snapshot?.Rollback(); }
+            catch (Exception rollbackError) { rollbackFailed = true; ex = new AggregateException(ex, rollbackError); }
+            AppLog.Error("应用 Mod 配置失败", ex);
             activeModConfigSnapshot = null;
             StatusText.Text = "应用 Mod 配置失败";
-            ShowToast("Mod 配置覆盖失败，已回滚", ex.Message, false, 5200);
+            ShowToast(rollbackFailed ? "Mod 配置覆盖失败，部分文件无法回滚" : "Mod 配置覆盖失败", ex.Message, false, 5200);
+            return false;
         }
     }
 
-    private ModInfo? FindInstalledMod(ModConfigDefinition definition) =>
-        mods.Values.FirstOrDefault(mod => ModIdMatches(definition.Id, mod.Id)) ??
-        mods.Values.FirstOrDefault(mod => definition.Aliases.Any(alias => ModIdMatches(alias, mod.Id)));
+    private ModInfo? FindInstalledMod(ModConfigDefinition definition) => FindInstalledMod(definition, mods);
+
+    private static ModInfo? FindInstalledMod(ModConfigDefinition definition, Dictionary<string, ModInfo> installedMods) =>
+        installedMods.Values.FirstOrDefault(mod => ModIdMatches(definition.Id, mod.Id)) ??
+        installedMods.Values.FirstOrDefault(mod => definition.Aliases.Any(alias => ModIdMatches(alias, mod.Id)));
     private static bool DefinitionMatchesInstalled(string sourceModId, ModInfo? installedMod) => installedMod != null && ModIdMatches(sourceModId, installedMod.Id);
 
     private static ModConfigProfileManifest? ReadModConfigManifest(string profileRoot)
@@ -1192,20 +1416,15 @@ public partial class MainWindow
     {
         merged = false;
         var extension = Path.GetExtension(profileFile);
-        if (extension.Equals(".json", StringComparison.OrdinalIgnoreCase) && TryReadJsonObject(profileFile, out var sourceJson) && sourceJson != null)
+        if (extension.Equals(".json", StringComparison.OrdinalIgnoreCase))
         {
-            JsonObject output;
+            if (!TryReadJsonObject(profileFile, out var sourceJson) || sourceJson == null) return false;
             var schemaValidated = TryAdaptConfigForTarget(modId, installedMod, sourceJson, out var adaptedSource);
-            sourceJson = adaptedSource;
-            if (File.Exists(target) && TryReadJsonObject(target, out var targetJson) && targetJson != null)
-            {
-                var sparseTarget = CountJsonLeaves(targetJson) <= 3;
-                output = (JsonObject)targetJson.DeepClone();
-                MergeCompatibleJson(output, sourceJson, sparseTarget || schemaValidated);
-                merged = true;
-            }
-            else if (exactBinaryCompatibility) output = (JsonObject)sourceJson.DeepClone();
-            else return false;
+            if (!TryReadJsonObject(target, out var targetJson) || targetJson == null) return false;
+            var output = (JsonObject)targetJson.DeepClone();
+            if (!MergeCompatibleJson(output, adaptedSource, exactBinaryCompatibility || schemaValidated)) return false;
+            if (JsonNode.DeepEquals(output, targetJson)) return true;
+            merged = true;
             BackupModConfig(target); Directory.CreateDirectory(Path.GetDirectoryName(target)!); MakeFileWritable(target);
             File.WriteAllText(target, output.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             return true;
@@ -1215,8 +1434,8 @@ public partial class MainWindow
             if (changed == 0) return true;
             BackupModConfig(target); MakeFileWritable(target); File.WriteAllText(target, mergedText, new UTF8Encoding(false)); merged = true; return true;
         }
-        if (!exactBinaryCompatibility) return false;
-        BackupModConfig(target); Directory.CreateDirectory(Path.GetDirectoryName(target)!); MakeFileWritable(target); File.Copy(profileFile, target, true); return true;
+        if (!exactBinaryCompatibility || !File.Exists(target)) return false;
+        BackupModConfig(target); MakeFileWritable(target); File.Copy(profileFile, target, true); return true;
     }
 
     private static bool TryAdaptConfigForTarget(string modId, ModInfo? installedMod, JsonObject source, out JsonObject adapted)
@@ -1265,25 +1484,20 @@ public partial class MainWindow
     private static string NormalizeSemanticOptionName(string value) => value.Trim().ToLowerInvariant();
     private static bool IsConfigMetadataKey(string key) => key.StartsWith('_') || key.Equals("version", StringComparison.OrdinalIgnoreCase);
 
-    private static int CountJsonLeaves(JsonNode? node)
+    internal static bool MergeCompatibleJson(JsonObject target, JsonObject source, bool allowMissing)
     {
-        if (node is JsonValue) return 1;
-        if (node is JsonArray array) return array.Sum(CountJsonLeaves);
-        return node is JsonObject obj ? obj.Sum(item => CountJsonLeaves(item.Value)) : 0;
-    }
-
-    private static void MergeCompatibleJson(JsonObject target, JsonObject source, bool allowMissing)
-    {
+        var matched = false;
         foreach (var item in source)
         {
             if (!target.TryGetPropertyValue(item.Key, out var targetValue))
             {
-                if (allowMissing) target[item.Key] = item.Value?.DeepClone();
+                if (allowMissing) { target[item.Key] = item.Value?.DeepClone(); matched = true; }
                 continue;
             }
-            if (targetValue is JsonObject targetObject && item.Value is JsonObject sourceObject) { MergeCompatibleJson(targetObject, sourceObject, allowMissing); continue; }
-            if (AreJsonValueKindsCompatible(targetValue, item.Value)) target[item.Key] = item.Value?.DeepClone();
+            if (targetValue is JsonObject targetObject && item.Value is JsonObject sourceObject) { matched |= MergeCompatibleJson(targetObject, sourceObject, allowMissing); continue; }
+            if (AreJsonValueKindsCompatible(targetValue, item.Value)) { target[item.Key] = item.Value?.DeepClone(); matched = true; }
         }
+        return matched;
     }
 
     private static bool AreJsonValueKindsCompatible(JsonNode? target, JsonNode? source)
@@ -1295,7 +1509,8 @@ public partial class MainWindow
         {
             using var targetDocument = JsonDocument.Parse(target.ToJsonString()); using var sourceDocument = JsonDocument.Parse(source.ToJsonString());
             var left = targetDocument.RootElement.ValueKind; var right = sourceDocument.RootElement.ValueKind;
-            if (left == JsonValueKind.Number && right == JsonValueKind.Number) return true;
+            if (left is JsonValueKind.True or JsonValueKind.False)
+                return right is JsonValueKind.True or JsonValueKind.False;
             return left == right;
         }
         catch { return false; }

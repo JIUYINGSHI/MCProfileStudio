@@ -6,10 +6,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <Version>1.0.0</Version>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
-    <InformationalVersion>1.0.0</InformationalVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Version>2.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
+    <InformationalVersion>2.0.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
@@ -26,6 +27,12 @@
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
     <DefaultItemExcludes>$(DefaultItemExcludes);obj\**;bin\**;.mcps-build\**</DefaultItemExcludes>
+    <UiPreview Condition="'$(UiPreview)' == ''">true</UiPreview>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(UiPreview)' == 'true'">
+    <DefineConstants>$(DefineConstants);UI_PREVIEW</DefineConstants>
+    <ApplicationIcon>Assets\fangxu.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -34,7 +41,10 @@
     <Resource Include="Assets\MapleMono.ttf" />
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\mc-profile-icon.png" />
+    <Resource Include="Assets\fangxu.png" />
+    <Resource Include="Assets\fangxu.ico" />
     <EmbeddedResource Include="Assets\WikiEntries.txt" />
+    <EmbeddedResource Include="ExternalKeyReader.java" LogicalName="ExternalKeyReader.java" />
   </ItemGroup>
 
 </Project>

@@ -1,5 +1,24 @@
 using McProfileStudio;
 
+var keyScheme = new KeyProfile { ModBindings = new(StringComparer.OrdinalIgnoreCase)
+{
+    ["fabric_mod"] = new(StringComparer.Ordinal) { ["key_mod.action"] = "key.keyboard.x", ["key_mod.other"] = "key.keyboard.v" },
+    ["absent_mod"] = new(StringComparer.Ordinal) { ["key_absent.action"] = "key.keyboard.p" }
+}, ConflictExcluded = new(StringComparer.Ordinal) { "key_absent.action" } };
+var targetKey = new KeyBindingItem { ModId = "forge_mod", OptionKey = "key_mod.action", OriginalValue = "key.keyboard.r", Value = "key.keyboard.x", Remember = true, CountsAsConflict = true };
+Assert(KeyProfileBindings.TryGet(keyScheme, targetKey, out var mapped) && mapped == "key.keyboard.x", "same option key preserves custom binding across loader ownership changes");
+var mergedKeys = KeyProfileBindings.Merge(keyScheme, [targetKey]);
+Assert(mergedKeys.ModBindings["absent_mod"]["key_absent.action"] == "key.keyboard.p", "saving another pack retains bindings of absent mods");
+Assert(mergedKeys.ModBindings["fabric_mod"]["key_mod.other"] == "key.keyboard.v", "saving a subset retains unseen functions");
+Assert(mergedKeys.ConflictExcluded.Contains("key_absent.action"), "saving another pack retains absent conflict exclusions");
+Assert(keyScheme.ModBindings["fabric_mod"].ContainsKey("key_mod.action"), "merging does not mutate the previously saved scheme");
+targetKey.Remember = false;
+var forgottenKeys = KeyProfileBindings.Merge(mergedKeys, [targetKey]);
+Assert(!KeyProfileBindings.TryGet(forgottenKeys, targetKey, out _), "unchecking a visible remembered function removes its saved binding");
+Assert(forgottenKeys.ModBindings.ContainsKey("absent_mod"), "forgetting a visible function does not remove absent mods");
+keyScheme.ModBindings["another_mod"] = new(StringComparer.Ordinal) { ["key_mod.action"] = "key.keyboard.z" };
+Assert(!KeyProfileBindings.TryGet(keyScheme, targetKey, out _), "conflicting cross-mod candidates are not arbitrarily selected");
+
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);

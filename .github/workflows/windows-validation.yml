@@ -1,0 +1,33 @@
+name: Windows validation
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Run compatibility and smoke checks
+        run: |
+          dotnet run --project tests/McProfileStudio.ScopeTests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/McProfileStudio.SmokeTests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify single file packaging
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'mc-profile-studio-publish'
+          dotnet publish McProfileStudio.csproj -c Release -r win-x64 -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $entries = @(Get-ChildItem -LiteralPath $output -Force)
+          if ($entries.Count -ne 1 -or $entries[0].PSIsContainer -or $entries[0].Name -ne 'McProfileStudio.exe' -or $entries[0].Length -le 0) {
+            throw 'The publish output must contain exactly one non-empty McProfileStudio.exe.'
+          }

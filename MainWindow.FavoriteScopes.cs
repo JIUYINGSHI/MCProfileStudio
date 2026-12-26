@@ -94,17 +94,20 @@ public partial class MainWindow
 
     private void DeleteFavoriteScope_Click(object sender, RoutedEventArgs e)
     {
-        if (!settings.FavoriteModProfiles.TryGetValue(settings.ActiveFavoriteModProfile, out var profile)) return;
-        EnsureFavoriteRanges(profile);
-        var range = EditingFavoriteRange(profile);
+        if (favoriteScopeCombo?.SelectedItem is FavoriteModRange range) DeleteFavoriteScope(range);
+    }
+
+    private void DeleteFavoriteScope(FavoriteModRange range)
+    {
+        if (!settings.FavoriteModProfiles.TryGetValue(settings.ActiveFavoriteModProfile, out var profile) || !profile.VersionRanges.Contains(range)) return;
         if (profile.VersionRanges.Count <= 1) { AppDialog.Show(this, "至少需要保留一个 Mod 收藏适用范围。", "无法删除"); return; }
         if (AppDialog.Show(this, $"删除“{range.Name}”及其中保存的收藏列表？", "删除适用范围", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        var active = profile.ActiveRangeId == range.Id;
         profile.VersionRanges.Remove(range);
-        profile.ActiveRangeId = profile.VersionRanges[0].Id;
+        if (active) profile.ActiveRangeId = profile.VersionRanges[0].Id;
         SettingsStore.Save(settings);
-        LoadFavoriteProfileDraft();
         RefreshFavoriteScopeSelector();
-        RefreshFavoriteList();
+        if (active) { LoadFavoriteProfileDraft(); RefreshFavoriteList(); }
         RefreshFavoriteModStatus();
     }
 

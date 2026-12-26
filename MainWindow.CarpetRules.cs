@@ -31,10 +31,10 @@ public partial class MainWindow
         public IReadOnlyList<string> Suggestions { get; init; } = [];
     }
 
-    private ModConfigDraft? DiscoverCarpetRuleConfig()
+    private ModConfigDraft? DiscoverCarpetRuleConfig(string targetInstance, Dictionary<string, ModInfo> mods)
     {
         if (!mods.ContainsKey("carpet") || !mods.ContainsKey("carpetgui")) return null;
-        var configPath = Path.Combine(instance, "config", "carpet", "default_carpet.conf");
+        var configPath = Path.Combine(targetInstance, "config", "carpet", "default_carpet.conf");
         var values = ReadCarpetConf(configPath);
         var catalog = new CarpetRuleCatalog { ConfigPath = configPath };
         var metadata = CarpetRuleMetadataScanner.Scan(mods.Values.Where(IsCarpetRuleProvider).Select(mod => mod.JarPath));
@@ -223,12 +223,12 @@ public partial class MainWindow
         catch { }
     }
 
-    private void ApplyCarpetRuleProfile(CarpetRuleCatalog catalog)
+    private void ApplyCarpetRuleProfile(CarpetRuleCatalog catalog, string targetInstance)
     {
         var values = catalog.Rules.Where(rule => !string.IsNullOrWhiteSpace(rule.Value)).ToDictionary(rule => rule.Name, rule => rule.Value.Trim(), StringComparer.OrdinalIgnoreCase);
         var knownRules = catalog.Rules.Select(rule => rule.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         WriteMergedCarpetConf(catalog.ConfigPath, knownRules, values, "# This is Carpet Mod's default configuration file\n# Managed by MC Profile Studio. Blank rules keep their Mod defaults.");
-        var saves = Path.Combine(instance, "saves");
+        var saves = Path.Combine(targetInstance, "saves");
         if (!Directory.Exists(saves)) return;
         foreach (var world in Directory.EnumerateDirectories(saves))
         {

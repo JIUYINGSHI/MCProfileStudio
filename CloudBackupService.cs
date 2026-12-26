@@ -20,9 +20,14 @@ internal static class AppLog
 
     public static void Initialize()
     {
-        Directory.CreateDirectory(LogRoot);
-        foreach (var file in Directory.EnumerateFiles(LogRoot, "*.log"))
-            try { if (File.GetLastWriteTimeUtc(file) < DateTime.UtcNow.AddDays(-14)) File.Delete(file); } catch { }
+        try
+        {
+            Directory.CreateDirectory(LogRoot);
+            foreach (var file in Directory.EnumerateFiles(LogRoot, "*.log"))
+                if (File.GetLastWriteTimeUtc(file) < DateTime.UtcNow.AddDays(-14)) SettingsStore.DeleteTemporaryFile(file);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     public static void Info(string message) => Write("INFO", message, null);
@@ -116,7 +121,19 @@ internal static class CloudBackupService
         using var client = CreateClient(options);
         using var request = CreateRequest(options, HttpMethod.Get, BuildUri(options, BackupFileName));
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token); EnsureSuccess(response, "下载备份");
-        await using var output = File.Create(temp); await response.Content.CopyToAsync(output, token); return temp;
+        try
+        {
+            using var transfer = CancellationTokenSource.CreateLinkedTokenSource(token);
+            transfer.CancelAfter(TimeSpan.FromMinutes(30));
+            await using (var output = new FileStream(temp, FileMode.CreateNew))
+                await response.Content.CopyToAsync(output, transfer.Token);
+            return temp;
+        }
+        catch
+        {
+            SettingsStore.DeleteTemporaryFile(temp);
+            throw;
+        }
     }
 
     public static PortableBackupContents InspectContents(string archivePath)
@@ -128,32 +145,150 @@ internal static class CloudBackupService
     }
 
     public static string Restore(string archivePath, AppSettings current, string? packLibraryDestination = null, string? shaderLibraryDestination = null)
+        => Restore(archivePath, current, packLibraryDestination, shaderLibraryDestination, SettingsStore.Root, SettingsStore.Save);
+
+    internal static string Restore(string archivePath, AppSettings current, string? packLibraryDestination, string? shaderLibraryDestination,
+        string settingsRoot, Action<AppSettings> saveSettings)
     {
-        var safety = Path.Combine(SettingsStore.Root, $"before-webdav-restore-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
-        CreatePortableBackup(safety, current);
+        var safety = Path.Combine(settingsRoot, $"before-webdav-restore-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip");
         var extract = Path.Combine(Path.GetTempPath(), $"mcps-restore-{Guid.NewGuid():N}"); Directory.CreateDirectory(extract);
         try
         {
             ZipFile.ExtractToDirectory(archivePath, extract);
             var settingsPath = Path.Combine(extract, "settings.json");
             if (!File.Exists(settingsPath)) throw new InvalidDataException("云端文件不是有效的 MC Profile Studio 备份。");
-            var restored = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(settingsPath)) ?? throw new InvalidDataException("云端设置无法解析。");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(extract, "manifest.json")));
+            if (manifest.RootElement.GetProperty("app").GetString() != "MC Profile Studio" || manifest.RootElement.GetProperty("schema").GetInt32() != 1)
+                throw new InvalidDataException("备份格式或版本不受支持。");
+            var restored = SettingsStore.Read(settingsPath);
             restored.CurseForgeApiKey = current.CurseForgeApiKey; restored.GitHubToken = current.GitHubToken;
             restored.WebDavUrl = current.WebDavUrl; restored.WebDavUsername = current.WebDavUsername; restored.WebDavPasswordProtected = current.WebDavPasswordProtected; restored.WebDavRemotePath = current.WebDavRemotePath;
             restored.PackLibrary = string.IsNullOrWhiteSpace(packLibraryDestination) ? current.PackLibrary : packLibraryDestination;
             restored.ShaderLibrary = string.IsNullOrWhiteSpace(shaderLibraryDestination) ? current.ShaderLibrary : shaderLibraryDestination;
-            SettingsStore.Save(restored);
             var profiles = Path.Combine(extract, "mod-config-profiles");
-            var profileTarget = Path.Combine(SettingsStore.Root, "mod-config-profiles");
-            if (Directory.Exists(profileTarget)) Directory.Delete(profileTarget, true);
-            if (Directory.Exists(profiles)) CopyTree(profiles, profileTarget);
+            var profileTarget = Path.Combine(settingsRoot, "mod-config-profiles");
             var packLibrary = Path.Combine(extract, "libraries", "resourcepacks");
             var shaderLibrary = Path.Combine(extract, "libraries", "shaderpacks");
-            if (Directory.Exists(packLibrary) && !string.IsNullOrWhiteSpace(packLibraryDestination)) CopyTree(packLibrary, restored.PackLibrary);
-            if (Directory.Exists(shaderLibrary) && !string.IsNullOrWhiteSpace(shaderLibraryDestination)) CopyTree(shaderLibrary, restored.ShaderLibrary);
+            var restorePacks = Directory.Exists(packLibrary) && !string.IsNullOrWhiteSpace(packLibraryDestination);
+            var restoreShaders = Directory.Exists(shaderLibrary) && !string.IsNullOrWhiteSpace(shaderLibraryDestination);
+            if ((restorePacks && Overlap(restored.PackLibrary, settingsRoot)) ||
+                (restoreShaders && Overlap(restored.ShaderLibrary, settingsRoot)) ||
+                (restorePacks && restoreShaders && Overlap(restored.PackLibrary, restored.ShaderLibrary)))
+                throw new IOException("固定库不能与应用数据目录或另一个恢复目标互相包含。");
+            Directory.CreateDirectory(settingsRoot);
+            CreatePortableBackup(safety, current, settingsRoot);
+            var changes = new RestoreChanges();
+            try
+            {
+                changes.ReplaceProfileDirectory(profiles, profileTarget);
+                if (restorePacks) changes.MergeDirectory(packLibrary, restored.PackLibrary);
+                if (restoreShaders) changes.MergeDirectory(shaderLibrary, restored.ShaderLibrary);
+                saveSettings(restored);
+            }
+            catch (Exception ex)
+            {
+                var rollbackErrors = changes.Rollback();
+                if (rollbackErrors.Count > 0)
+                {
+                    AppLog.Error("恢复回滚不完整", new AggregateException(rollbackErrors.Prepend(ex)));
+                    throw new IOException($"恢复失败，部分文件无法自动还原。安全备份：{safety}。原文件副本保留在对应目录的 .mcps-restore-* 文件中。", ex);
+                }
+                throw new IOException($"恢复失败，已回滚本机改动：{ex.Message}", ex);
+            }
+            changes.Cleanup();
             return safety;
         }
-        finally { try { Directory.Delete(extract, true); } catch { } try { File.Delete(archivePath); } catch { } }
+        finally { TryDeleteDirectory(extract); }
+    }
+
+    private static bool Overlap(string first, string second)
+    {
+        var a = Path.TrimEndingDirectorySeparator(Path.GetFullPath(first));
+        var b = Path.TrimEndingDirectorySeparator(Path.GetFullPath(second));
+        return a.Equals(b, StringComparison.OrdinalIgnoreCase) ||
+            a.StartsWith(Path.EndsInDirectorySeparator(b) ? b : b + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+            b.StartsWith(Path.EndsInDirectorySeparator(a) ? a : a + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try { if (Directory.Exists(path)) Directory.Delete(path, true); }
+        catch (IOException ex) { AppLog.Error("清理备份目录失败", ex); }
+        catch (UnauthorizedAccessException ex) { AppLog.Error("清理备份目录失败", ex); }
+    }
+
+    private sealed class RestoreChanges
+    {
+        private readonly Stack<Action> undo = new();
+        private readonly List<Action> cleanup = [];
+
+        public void ReplaceProfileDirectory(string source, string target)
+        {
+            if (Directory.Exists(target))
+            {
+                EnsureNoLink(target);
+                var previous = target + $".mcps-restore-{Guid.NewGuid():N}";
+                Directory.Move(target, previous);
+                undo.Push(() => Directory.Move(previous, target));
+                cleanup.Add(() => TryDeleteDirectory(previous));
+            }
+            if (Directory.Exists(source)) MergeDirectory(source, target);
+        }
+
+        public void MergeDirectory(string source, string target)
+        {
+            if (!Directory.Exists(target))
+            {
+                Directory.CreateDirectory(target);
+                undo.Push(() => Directory.Delete(target));
+            }
+            EnsureNoLink(target);
+            foreach (var file in Directory.EnumerateFiles(source))
+            {
+                var destination = Path.Combine(target, Path.GetFileName(file));
+                var temporary = destination + $".mcps-restore-{Guid.NewGuid():N}";
+                try
+                {
+                    File.Copy(file, temporary, false);
+                    if (File.Exists(destination))
+                    {
+                        EnsureNoLink(destination);
+                        var previous = destination + $".mcps-restore-{Guid.NewGuid():N}";
+                        File.Replace(temporary, destination, previous);
+                        undo.Push(() => File.Replace(previous, destination, null));
+                        cleanup.Add(() => SettingsStore.DeleteTemporaryFile(previous));
+                    }
+                    else
+                    {
+                        File.Move(temporary, destination);
+                        undo.Push(() => File.Delete(destination));
+                    }
+                }
+                finally { SettingsStore.DeleteTemporaryFile(temporary); }
+            }
+            foreach (var directory in Directory.EnumerateDirectories(source))
+                MergeDirectory(directory, Path.Combine(target, Path.GetFileName(directory)));
+        }
+
+        private static void EnsureNoLink(string path)
+        {
+            for (var current = Path.GetFullPath(path); current != null; current = Path.GetDirectoryName(current))
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"恢复目标路径包含链接：{current}");
+        }
+
+        public List<Exception> Rollback()
+        {
+            var errors = new List<Exception>();
+            while (undo.TryPop(out var revert))
+                try { revert(); } catch (Exception ex) { errors.Add(ex); }
+            return errors;
+        }
+
+        public void Cleanup()
+        {
+            foreach (var remove in cleanup) remove();
+        }
     }
 
     public static void ExportDiagnostics(string target, AppSettings settings)
@@ -170,14 +305,14 @@ internal static class CloudBackupService
         finally { try { Directory.Delete(temp, true); } catch { } }
     }
 
-    private static void CreatePortableBackup(string target, AppSettings settings)
+    private static void CreatePortableBackup(string target, AppSettings settings, string? settingsRoot = null)
     {
         var temp = Path.Combine(Path.GetTempPath(), $"mcps-backup-{Guid.NewGuid():N}"); Directory.CreateDirectory(temp);
         try
         {
             File.WriteAllText(Path.Combine(temp, "settings.json"), SanitizedSettingsJson(settings), Encoding.UTF8);
             File.WriteAllText(Path.Combine(temp, "manifest.json"), JsonSerializer.Serialize(new { schema = 1, app = "MC Profile Studio", createdAt = DateTimeOffset.UtcNow }, JsonOptions), Encoding.UTF8);
-            var profiles = Path.Combine(SettingsStore.Root, "mod-config-profiles"); if (Directory.Exists(profiles)) CopyTree(profiles, Path.Combine(temp, "mod-config-profiles"));
+            var profiles = Path.Combine(settingsRoot ?? SettingsStore.Root, "mod-config-profiles"); if (Directory.Exists(profiles)) CopyTree(profiles, Path.Combine(temp, "mod-config-profiles"));
             if (settings.IncludeLibrariesInCloudBackup)
             {
                 if (Directory.Exists(settings.PackLibrary)) CopyTree(settings.PackLibrary, Path.Combine(temp, "libraries", "resourcepacks"));
@@ -230,6 +365,14 @@ internal static class CloudBackupService
     }
     private static void CopyTree(string source, string target)
     {
-        Directory.CreateDirectory(target); foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)) { var relative = Path.GetRelativePath(source, file); var destination = Path.Combine(target, relative); Directory.CreateDirectory(Path.GetDirectoryName(destination)!); File.Copy(file, destination, true); }
+        var enumeration = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.EnumerateFiles(source, "*", enumeration))
+        {
+            var relative = Path.GetRelativePath(source, file);
+            var destination = Path.Combine(target, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(file, destination, true);
+        }
     }
 }

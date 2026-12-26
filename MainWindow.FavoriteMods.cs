@@ -70,9 +70,26 @@ public partial class MainWindow
         var old = settings.ActiveFavoriteModProfile; var name = PromptForProfileName("重命名 Mod 收藏方案", old); if (string.IsNullOrWhiteSpace(name) || name == old || settings.FavoriteModProfiles.ContainsKey(name)) return; var profile = settings.FavoriteModProfiles[old]; settings.FavoriteModProfiles.Remove(old); settings.FavoriteModProfiles[name] = profile; settings.ActiveFavoriteModProfile = name; SettingsStore.Save(settings); RefreshFavoriteProfileSelector(); StatusText.Text = $"已重命名 Mod 收藏方案：{name}";
     }
 
-    private void DeleteFavoriteProfile_Click(object sender, RoutedEventArgs e)
+    private void DeleteFavoriteProfile_Click(object sender, RoutedEventArgs e) => DeleteFavoriteProfile(settings.ActiveFavoriteModProfile);
+
+    private void DeleteFavoriteProfile(string name)
     {
-        if (settings.FavoriteModProfiles.Count <= 1) { AppDialog.Show(this, "至少需要保留一套 Mod 收藏方案。", "无法删除", MessageBoxButton.OK, MessageBoxImage.Information); return; } var name = settings.ActiveFavoriteModProfile; if (AppDialog.Show(this, $"确定删除 Mod 收藏方案“{name}”吗？", "删除 Mod 收藏方案", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return; settings.FavoriteModProfiles.Remove(name); settings.ActiveFavoriteModProfile = settings.FavoriteModProfiles.Keys.Order().First(); SettingsStore.Save(settings); LoadFavoriteProfileDraft(); RefreshFavoriteProfileSelector(); RefreshFavoriteScopeSelector(true); RefreshFavoriteList(); RefreshFavoriteModStatus(); StatusText.Text = $"已删除 Mod 收藏方案：{name}";
+        if (!settings.FavoriteModProfiles.ContainsKey(name)) return;
+        if (settings.FavoriteModProfiles.Count <= 1) { AppDialog.Show(this, "至少需要保留一套 Mod 收藏方案。", "无法删除", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (AppDialog.Show(this, $"确定删除 Mod 收藏方案“{name}”吗？", "删除 Mod 收藏方案", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        var active = name.Equals(settings.ActiveFavoriteModProfile, StringComparison.OrdinalIgnoreCase);
+        settings.FavoriteModProfiles.Remove(name);
+        if (active) settings.ActiveFavoriteModProfile = settings.FavoriteModProfiles.Keys.Order().First();
+        SettingsStore.Save(settings);
+        RefreshFavoriteProfileSelector();
+        if (active)
+        {
+            RefreshFavoriteScopeSelector(true);
+            LoadFavoriteProfileDraft();
+            RefreshFavoriteList();
+            RefreshFavoriteModStatus();
+        }
+        StatusText.Text = $"已删除 Mod 收藏方案：{name}";
     }
 
     private void SaveFavoriteProfile_Click(object sender, RoutedEventArgs e)
@@ -99,19 +116,62 @@ public partial class MainWindow
         Grid.SetColumn(marketplaceLoaderCombo, 1); Grid.SetColumn(marketplaceSourceCombo, 2); filters.Children.Add(marketplaceVersionCombo); filters.Children.Add(marketplaceLoaderCombo); filters.Children.Add(marketplaceSourceCombo); searchPanel.Children.Add(filters);
         var searchButtons = new WrapPanel(); var search = new Button { Content = "搜索 Mod", MinWidth = 120 }; search.Click += SearchMarketplace_Click; var detect = new Button { Content = "重新识别实例环境", Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(8, 0, 0, 0) }; detect.Click += (_, _) => { DetectAndSelectInstanceEnvironment(true); RefreshFavoriteModStatus(); }; searchButtons.Children.Add(search); searchButtons.Children.Add(detect); searchPanel.Children.Add(searchButtons);
         marketplaceStatus = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(103, 190, 245)), Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap }; searchPanel.Children.Add(marketplaceStatus); Grid.SetRow(searchPanel, 0); leftGrid.Children.Add(searchPanel);
+        if (PreviewTheme.Enabled)
+        {
+            searchPanel.Children.Remove(modSearchBox);
+            searchPanel.Children.Remove(filters);
+            searchPanel.Children.Remove(searchButtons);
+            filters.Children.Clear();
+            searchButtons.Children.Clear();
+            modSearchBox.Width = 230;
+            marketplaceVersionCombo.Width = marketplaceLoaderCombo.Width = 100;
+            marketplaceSourceCombo.Width = 115;
+            search.ClearValue(MinWidthProperty);
+            searchPanel.Children.Insert(2, PreviewToolbar(modSearchBox, search));
+            searchPanel.Children.Insert(3, new Expander
+            {
+                Header = PreviewText("版本、加载器与下载源", 13),
+                Content = PreviewToolbar(marketplaceVersionCombo, marketplaceLoaderCombo, marketplaceSourceCombo, detect)
+            });
+        }
         marketplaceResults = new StackPanel(); var resultScroll = new ScrollViewer { Content = marketplaceResults, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 12, 0, 0) }; Grid.SetRow(resultScroll, 1); leftGrid.Children.Add(resultScroll); left.Child = leftGrid; favoriteModsPage.Children.Add(left);
 
         var right = MakeFavoriteCard(new Thickness(10, 0, 0, 14)); var rightDock = new DockPanel(); var favoriteHeader = new StackPanel(); favoriteHeader.Children.Add(new TextBlock { Text = "Mod 收藏方案", Foreground = Brushes.White, FontSize = 19, FontWeight = FontWeights.SemiBold }); favoriteHeader.Children.Add(new TextBlock { Text = "每套方案保存一组收藏 Mod；切换方案会还原对应收藏，只有点击保存才会持久化增删。", Foreground = new SolidColorBrush(Color.FromRgb(166, 185, 203)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 10) });
         favoriteProfileCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Center, MinWidth = 150 }; favoriteProfileCombo.SelectionChanged += FavoriteProfile_SelectionChanged; favoriteHeader.Children.Add(favoriteProfileCombo);
         favoriteHeader.Children.Add(new TextBlock { Text = "适用版本与加载器 [最低, 最高)", ToolTip = "最低版本包含，最高版本不包含", Foreground = new SolidColorBrush(Color.FromRgb(166, 185, 203)), Margin = new Thickness(0, 10, 0, 6) });
         favoriteScopeCombo = new ComboBox(); favoriteScopeCombo.SelectionChanged += FavoriteScope_SelectionChanged; favoriteHeader.Children.Add(favoriteScopeCombo);
-        var scopeButtons = new Grid { Margin = new Thickness(0, 7, 0, 0) }; scopeButtons.ColumnDefinitions.Add(new ColumnDefinition()); scopeButtons.ColumnDefinitions.Add(new ColumnDefinition()); var addScope = new Button { Content = "添加范围" }; addScope.Click += AddFavoriteScope_Click; var deleteScope = new Button { Content = "删除范围", Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)), Margin = new Thickness(6, 0, 0, 0) }; deleteScope.Click += DeleteFavoriteScope_Click; Grid.SetColumn(deleteScope, 1); scopeButtons.Children.Add(addScope); scopeButtons.Children.Add(deleteScope); favoriteHeader.Children.Add(scopeButtons);
+        var scopeButtons = new Grid { Margin = new Thickness(0, 7, 0, 0) }; scopeButtons.ColumnDefinitions.Add(new ColumnDefinition()); scopeButtons.ColumnDefinitions.Add(new ColumnDefinition()); var addScope = new Button { Content = "添加范围" }; addScope.Click += AddFavoriteScope_Click; var deleteScope = new Button { Content = "删除范围", Background = PreviewTheme.DangerFill, Margin = new Thickness(6, 0, 0, 0) }; deleteScope.Click += DeleteFavoriteScope_Click; Grid.SetColumn(deleteScope, 1); scopeButtons.Children.Add(addScope); scopeButtons.Children.Add(deleteScope); favoriteHeader.Children.Add(scopeButtons);
         var profileButtons = new StackPanel { Margin = new Thickness(0, 8, 0, 10) };
         var addProfile = new Button { Content = "新建配置", Margin = new Thickness(0, 0, 0, 6) }; addProfile.Click += AddFavoriteProfile_Click;
         var renameProfile = new Button { Content = "重命名", Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(0, 0, 0, 6) }; renameProfile.Click += RenameFavoriteProfile_Click;
-        var deleteProfile = new Button { Content = "删除当前配置", Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)), Margin = new Thickness(0, 0, 0, 6) }; deleteProfile.Click += DeleteFavoriteProfile_Click;
+        var deleteProfile = new Button { Content = "删除当前配置", Background = PreviewTheme.DangerFill, Margin = new Thickness(0, 0, 0, 6) }; deleteProfile.Click += DeleteFavoriteProfile_Click;
         var saveProfile = new Button { Content = "保存全部收藏 Mod 草稿" }; saveProfile.Click += SaveFavoriteProfile_Click;
         profileButtons.Children.Add(addProfile); profileButtons.Children.Add(renameProfile); profileButtons.Children.Add(deleteProfile); profileButtons.Children.Add(saveProfile); favoriteHeader.Children.Add(profileButtons);
+        if (PreviewTheme.Enabled)
+        {
+            var scopeLabel = favoriteHeader.Children.OfType<TextBlock>().Last();
+            favoriteHeader.Children.Remove(favoriteProfileCombo);
+            favoriteHeader.Children.Remove(scopeLabel);
+            favoriteHeader.Children.Remove(favoriteScopeCombo);
+            favoriteHeader.Children.Remove(scopeButtons);
+            favoriteHeader.Children.Remove(profileButtons);
+            scopeButtons.Children.Clear();
+            profileButtons.Children.Clear();
+            favoriteProfileCombo.Width = 150;
+            favoriteScopeCombo.Width = 205;
+            System.Windows.Automation.AutomationProperties.SetName(favoriteProfileCombo, "收藏方案");
+            System.Windows.Automation.AutomationProperties.SetName(favoriteScopeCombo, scopeLabel.Text);
+            favoriteScopeCombo.ToolTip = scopeLabel.ToolTip;
+            saveProfile.Content = "保存收藏草稿";
+            saveProfile.SetResourceReference(StyleProperty, "PreviewPrimary");
+            renameProfile.ClearValue(BackgroundProperty);
+            EnablePreviewItemRemoval<string>(favoriteProfileCombo, DeleteFavoriteProfile);
+            EnablePreviewItemRemoval<FavoriteModRange>(favoriteScopeCombo, DeleteFavoriteScope, range => range.Id != "default");
+            favoriteHeader.Children.Add(PreviewToolbar(
+                PreviewLabeledField("方案", favoriteProfileCombo),
+                PreviewLabeledField("适用版本与加载器", favoriteScopeCombo), saveProfile,
+                PreviewMore("收藏方案操作", addProfile, renameProfile, addScope)));
+        }
         favoriteHeader.Children.Add(new TextBlock { Text = "当前方案收藏", Foreground = Brushes.White, FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 2, 0, 8) });
         DockPanel.SetDock(favoriteHeader, Dock.Top); rightDock.Children.Add(favoriteHeader);
         favoriteModsList = new StackPanel(); rightDock.Children.Add(new ScrollViewer { Content = favoriteModsList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }); right.Child = rightDock; Grid.SetColumn(right, 1); favoriteModsPage.Children.Add(right);
@@ -137,7 +197,7 @@ public partial class MainWindow
         var keyBox = new PasswordBox { Password = settings.CurseForgeApiKey }; root.Children.Add(keyBox);
         root.Children.Add(new TextBlock { Text = "GitHub Token（可选）", FontSize = 18, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 18, 0, 0) }); root.Children.Add(new TextBlock { Text = "不填写也可搜索；填写个人访问令牌可提高 GitHub API 额度。令牌同样只保存在本机。", Foreground = new SolidColorBrush(Color.FromRgb(174, 190, 207)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 8) });
         var githubBox = new PasswordBox { Password = settings.GitHubToken }; root.Children.Add(githubBox);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) }; var clear = new Button { Content = "清除密钥", Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)), Margin = new Thickness(0, 0, 8, 0) }; clear.Click += (_, _) => { keyBox.Password = ""; githubBox.Password = ""; }; var cancel = new Button { Content = "取消", Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(0, 0, 8, 0) }; cancel.Click += (_, _) => dialog.DialogResult = false; var save = new Button { Content = "保存" }; save.Click += (_, _) => dialog.DialogResult = true; buttons.Children.Add(clear); buttons.Children.Add(cancel); buttons.Children.Add(save); root.Children.Add(buttons); AppDialog.SetBody(dialog, root);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) }; var clear = new Button { Content = "清除密钥", Background = PreviewTheme.DangerFill, Margin = new Thickness(0, 0, 8, 0) }; clear.Click += (_, _) => { keyBox.Password = ""; githubBox.Password = ""; }; var cancel = new Button { Content = "取消", Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(0, 0, 8, 0) }; cancel.Click += (_, _) => dialog.DialogResult = false; var save = new Button { Content = "保存" }; save.Click += (_, _) => dialog.DialogResult = true; buttons.Children.Add(clear); buttons.Children.Add(cancel); buttons.Children.Add(save); root.Children.Add(buttons); AppDialog.SetBody(dialog, root);
         if (dialog.ShowDialog() == true) { settings.CurseForgeApiKey = keyBox.Password.Trim(); settings.GitHubToken = githubBox.Password.Trim(); SettingsStore.Save(settings); StatusText.Text = "已保存下载源设置"; }
     }
 
@@ -194,7 +254,7 @@ public partial class MainWindow
         if (favoriteModsList == null) return; favoriteModsList.Children.Clear();
         foreach (var favorite in favoriteModDraft.OrderBy(item => item.Name))
         {
-            var row = new Border { Background = new SolidColorBrush(Color.FromArgb(60, 38, 38, 38)), CornerRadius = new CornerRadius(9), Padding = new Thickness(11), Margin = new Thickness(0, 0, 0, 7) }; var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); var text = new StackPanel(); text.Children.Add(new TextBlock { Text = GetLocalizedMarketplaceName(favorite.Slug, favorite.Name), Foreground = Brushes.White, FontWeight = FontWeights.SemiBold }); text.Children.Add(new TextBlock { Text = $"{favorite.Source}  ·  {favorite.Slug}", Foreground = new SolidColorBrush(Color.FromRgb(103, 190, 245)) }); grid.Children.Add(text); var remove = new Button { Content = "移除", Tag = favorite, Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)), Margin = new Thickness(8, 0, 0, 0) }; remove.Click += (_, _) => { favoriteModDraft.Remove(favorite); favoriteProfileDirty = true; RefreshFavoriteList(); RefreshFavoriteModStatus(); StatusText.Text = "Mod 收藏草稿已修改（尚未保存方案）"; }; Grid.SetColumn(remove, 1); grid.Children.Add(remove); row.Child = grid; favoriteModsList.Children.Add(row);
+            var row = new Border { Background = new SolidColorBrush(Color.FromArgb(60, 38, 38, 38)), CornerRadius = new CornerRadius(9), Padding = new Thickness(11), Margin = new Thickness(0, 0, 0, 7) }; var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); var text = new StackPanel(); text.Children.Add(new TextBlock { Text = GetLocalizedMarketplaceName(favorite.Slug, favorite.Name), Foreground = Brushes.White, FontWeight = FontWeights.SemiBold }); text.Children.Add(new TextBlock { Text = $"{favorite.Source}  ·  {favorite.Slug}", Foreground = new SolidColorBrush(Color.FromRgb(103, 190, 245)) }); grid.Children.Add(text); var remove = new Button { Content = "移除", Tag = favorite, Background = PreviewTheme.DangerFill, Margin = new Thickness(8, 0, 0, 0) }; remove.Click += (_, _) => { favoriteModDraft.Remove(favorite); favoriteProfileDirty = true; RefreshFavoriteList(); RefreshFavoriteModStatus(); StatusText.Text = "Mod 收藏草稿已修改（尚未保存方案）"; }; Grid.SetColumn(remove, 1); grid.Children.Add(remove); row.Child = grid; favoriteModsList.Children.Add(row);
         }
         if (favoriteModDraft.Count == 0) favoriteModsList.Children.Add(new TextBlock { Text = "还没有收藏 Mod，请从左侧搜索。", Foreground = new SolidColorBrush(Color.FromRgb(166, 185, 203)) });
     }
@@ -231,7 +291,9 @@ public partial class MainWindow
         if (marketplaceStatus != null && !string.IsNullOrWhiteSpace(instance)) marketplaceStatus.Text = $"实例识别：Minecraft {detected.Version} / {detected.Loader}；可手动修改";
     }
 
-    private (string Version, string Loader) DetectInstanceEnvironment()
+    private (string Version, string Loader) DetectInstanceEnvironment() => DetectInstanceEnvironment(instance, mods);
+
+    private static (string Version, string Loader) DetectInstanceEnvironment(string instance, Dictionary<string, ModInfo> mods)
     {
         var version = ""; var loader = "";
         if (!string.IsNullOrWhiteSpace(instance) && Directory.Exists(instance))

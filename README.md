@@ -1,19 +1,20 @@
-# MC Profile Studio
+# 方序（MC Profile Studio）
 
-当前版本：**v7.2.1**
+当前版本：**v2.0**
 
-面向 Minecraft Java 多 Mod 整合包的资源包、光影包和键位配置工具，采用 WPF 与 WinUI 风格界面。
+面向 Minecraft Java 整合包的资源包、光影、键位和 Mod 配置工具。[下载 Windows x64 单文件版](https://github.com/JIUYINGSHI/MCProfileStudio/releases/latest)。
 
 ## 主要功能
 
-- 全局界面按 RIOSHI Server / Terraria Manager 的设计语言重构：统一 52px 标题栏、210px 导航、22px 玻璃主容器、14px 内容卡片、克制的状态强调与 NavigationView 式选中指示。
-- 控件底色统一为中性深灰：下拉框、弹出项、列表选中、标签、功能卡、输入区域与次要按钮不再使用深蓝色；青色仅保留给细小状态指示。
-- 未启动过游戏、尚无 `options.txt` 的实例也可以直接导入；首次应用资源包或已有键位方案时会创建最小配置文件，Minecraft 启动后继续补齐其余默认设置。
+- 采用磨砂玻璃界面，统一下拉框、弹窗和控件动效。侧栏可折叠，支持显示 PCL 实例图标。
+- 未启动过游戏、尚无 `options.txt` 的实例也可以直接导入。键位和 Mod 配置可分别排队，保持方序运行，等实例正常退出后自动应用。键位会写入游戏已注册的按键，Mod 配置会匹配实例已生成的配置文件。
+- 首次在键位页点击「应用到当前实例」时，方序可以用本机 JDK 21 临时启动已安装的独立实例，读取游戏注册的键位，等客户端退出后再写入方案。客户端在独立的 Windows 桌面初始化，OpenAL 使用无输出设备。该流程无需安装桥接 Mod 或数据包。适用版本为 Fabric 1.21.1、Forge 1.20.1 和 NeoForge 1.21.1。
+- 首次静默读取成功后，会在本机缓存游戏注册的键位。相同客户端、加载器、Mod 文件和相关配置可直接复用，即使实例改名。缓存只保存游戏读取到的键位，应用时再叠加当前方案。
 
-- 使用左右双栏管理资源包，支持拖放排序、双击切换、自定义配置和 Minecraft 自定义字体横幅。
+- 资源包页面分为固定资源库、实例自带和启用顺序三栏。支持在启动前混合排序，固定库资源包通过软链接使用。
 - 拖动资源包时可直接使用滚轮浏览当前列表；指针进入列表顶部或底部 58px 边缘带会自动滚动，判定严格限制在对应列表内。双击未应用资源包会将其添加到已应用列表最上方。
 - 拖起资源包时显示缩小的半透明卡片跟随光标；悬停到目标位置会实时预览顺序，并用短位移动画让周围资源包自然让位，取消拖动则恢复原顺序。
-- 资源包页面可随时重新扫描固定目录；新增、删除或替换文件无需重启软件，刷新时保留当前草稿的排序与启用状态。
+- 资源包页面可随时重新扫描固定库和当前实例目录；新增、删除或替换文件无需重启软件，刷新时保留当前草稿的排序与启用状态。
 - 从 `pack.mcmeta` 与字体 provider 还原资源包彩色说明及位图字符。
 - 管理共享光影包，并从 Modrinth 项目 Gallery 自动缓存可靠匹配的效果图。
 - 扫描 Fabric、Quilt、Forge 和 NeoForge Mod 元数据及中英文语言文件。
@@ -27,7 +28,7 @@
 - 五键鼠标可视化改为可缩放矢量结构：鼠标外壳、左右键分区、滚轮槽、中键及两个拇指侧键均位于真实相对位置，每个区域独立显示占用数量、冲突颜色并可点击筛选。
 - 键位既可仅应用于当前实例，也可保存为只对对应 Mod 生效的专属配置。
 - 可直接导入任意 `options.txt`，并按需选择资源包排序、光影选择或键位；导入内容先进入草稿。
-- `options.txt` 导入会以文件内容重建当前草稿：资源包同时合并固定库与该实例 `resourcepacks` 目录，找不到实体文件的引用也会作为缺失条目显示；键位会清除旧筛选并报告与导入前不同的数量，不再被已保存方案覆盖。
+- `options.txt` 导入会以文件内容重建当前草稿：资源包同时合并固定库与该实例 `resourcepacks` 目录，无法匹配的条目会在导入时提示；键位会清除旧筛选并报告与导入前不同的数量，不再被已保存方案覆盖。
 - 导入差异统计直接比较文件键值与当前活动的已保存键位方案，不再以可能已经载入导入草稿的页面状态为基准；未选择导入的类别会明确显示为“未导入”。
 - 移除首页混合导入入口；资源包、光影包与键位配置页面各自提供独立的 `options.txt` 导入按钮，每次只更新当前页面草稿，切换页面不会重新加载或覆盖其他类别。
 - 资源包和键位支持多套命名配置，只有点击“保存配置”才会持久化修改。
@@ -71,13 +72,19 @@ dotnet run --project .\McProfileStudio.csproj
 dotnet publish .\McProfileStudio.csproj -c Release -r win-x64 -o .\release
 ```
 
-发布结果为单个 `McProfileStudio.exe`。程序自带 .NET 运行时，无需安装、无需管理员权限，复制到任意目录即可启动。用户配置、日志与在线缓存统一保存在 `%APPDATA%\McProfileStudio`，不会在 EXE 所在目录产生配置文件。
+发布结果为单个 `McProfileStudio.exe`。程序自带 .NET 运行时，无需安装、无需管理员权限，复制到任意目录即可启动。用户配置、日志与缓存默认保存在 `%APPDATA%\McProfileStudio`。已用 UI 测试版保存设置的用户会继续使用 `%APPDATA%\McProfileStudio.UiPreview`。
 
 应用配置前请完全退出 Minecraft，避免游戏退出时覆盖已写入的设置。
 
+Windows 构建检查会运行兼容性和冒烟用例，并确认发布目录只有一个 EXE。本地也可执行 `dotnet run --project tests/McProfileStudio.ScopeTests -c Release` 和 `dotnet run --project tests/McProfileStudio.SmokeTests -c Release`。
+
 ## 数据与隐私
 
-应用配置、在线效果图、日志和资源包预览缓存仅保存在当前用户的 `%APPDATA%\McProfileStudio` 中，不包含在源码或发布包内。WebDAV 密码使用 Windows 当前用户数据保护机制加密保存；云端设置包不会包含 WebDAV 密码、CurseForge API Key 或 GitHub Token。在线效果图使用 Modrinth 公共 API；已有的本地或手动指定图片始终优先。
+应用配置、在线效果图、日志和资源包预览缓存保存在当前用户的应用数据目录，不包含在源码或发布包内。WebDAV 密码使用 Windows 当前用户数据保护机制加密保存；云端设置包不会包含 WebDAV 密码、CurseForge API Key 或 GitHub Token。在线效果图使用 Modrinth 公共 API；已有的本地或手动指定图片始终优先。
+
+## 界面来源与第三方许可
+
+磨砂背景、部分控件模板和动效复用自 [PCL Living Fork v1.8.1](https://github.com/DDZmumo/PCL-Living-Fork/tree/a65ec28bdb511ab6c89fdfdd37f3d90eedce6996)。复用及修改后的受覆盖文件按 MPL 2.0 提供，完整源码和协议见 [ThirdParty/PclLiving](ThirdParty/PclLiving)，归属及修改记录见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
 ## 说明
 

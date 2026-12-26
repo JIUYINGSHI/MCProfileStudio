@@ -54,15 +54,26 @@ public partial class MainWindow
         if (!settings.PackProfiles.TryGetValue(settings.ActivePackProfile, out var profile)) return;
         var scope = ShowScopeEditor("新增资源包版本范围", false); if (scope == null) return;
         if (profile.VersionRanges.Where(item => !IsFallback(item)).Any(item => CompatibilityScopes.Overlaps(item, scope))) { AppDialog.Show(this, "该范围与已有的非默认范围重叠。请调整起止版本，避免同一版本匹配两套列表。", "范围重叠", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-        var range = new PackVersionRange { Id = scope.Id, Name = scope.Name, MinVersion = scope.MinVersion, MaxVersion = scope.MaxVersion, PackOrder = packs.Select(item => item.Name).ToList(), EnabledPacks = packs.Where(item => item.Enabled).Select(item => item.Name).ToList() };
+        var range = new PackVersionRange { Id = scope.Id, Name = scope.Name, MinVersion = scope.MinVersion, MaxVersion = scope.MaxVersion, PackOrder = packs.Select(item => item.ProfileId).ToList(), EnabledPacks = EnabledPackOrder().ToList() };
         profile.VersionRanges.Add(range); profile.ActiveRangeId = range.Id; SettingsStore.Save(settings); RefreshPackRangeSelector(); ApplyPackRangeToLoadedLibrary(); StatusText.Text = $"已新增范围：{range.Name}";
     }
 
     private void DeletePackRange_Click(object sender, RoutedEventArgs e)
     {
-        if (!settings.PackProfiles.TryGetValue(settings.ActivePackProfile, out var profile) || profile.VersionRanges.Count <= 1 || packRangeCombo?.SelectedItem is not PackVersionRange range) { AppDialog.Show(this, "至少需要保留一个版本范围。", "无法删除"); return; }
+        if (packRangeCombo?.SelectedItem is PackVersionRange range) DeletePackRange(range);
+    }
+
+    private void DeletePackRange(PackVersionRange range)
+    {
+        if (!settings.PackProfiles.TryGetValue(settings.ActivePackProfile, out var profile) || !profile.VersionRanges.Contains(range)) return;
+        if (profile.VersionRanges.Count <= 1) { AppDialog.Show(this, "至少需要保留一个版本范围。", "无法删除"); return; }
         if (AppDialog.Show(this, $"删除“{range.Name}”及其中独立保存的资源包列表？", "删除版本范围", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        profile.VersionRanges.Remove(range); profile.ActiveRangeId = profile.VersionRanges[0].Id; SettingsStore.Save(settings); RefreshPackRangeSelector(); ApplyPackRangeToLoadedLibrary();
+        var active = profile.ActiveRangeId == range.Id;
+        profile.VersionRanges.Remove(range);
+        if (active) profile.ActiveRangeId = profile.VersionRanges[0].Id;
+        SettingsStore.Save(settings);
+        RefreshPackRangeSelector();
+        if (active) ApplyPackRangeToLoadedLibrary();
     }
 
     private List<CompatibilityScope> EnsureModConfigScopes(string profileName)
@@ -101,7 +112,7 @@ public partial class MainWindow
     {
         if (switchingModConfigScope || modConfigScopeCombo?.SelectedItem is not CompatibilityScope scope || scope.Id == EditingModConfigScope().Id) return;
         if (modConfigProfileDirty && AppDialog.Show(this, "当前环境范围的 Mod 配置尚未保存。切换后草稿会丢失，仍要切换吗？", "未保存的范围草稿", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { RefreshModConfigScopeSelector(); return; }
-        settings.ActiveModConfigScopeIds[settings.ActiveModConfigProfile] = scope.Id; SettingsStore.Save(settings); modConfigProfileDirty = false; LoadModConfigProfileDraft(); RefreshModConfigScopeSelector();
+        settings.ActiveModConfigScopeIds[settings.ActiveModConfigProfile] = scope.Id; SettingsStore.Save(settings); modConfigProfileDirty = false; RefreshModConfigPage(); RefreshModConfigScopeSelector();
     }
 
     private void AddModConfigScope_Click(object sender, RoutedEventArgs e)
@@ -111,11 +122,22 @@ public partial class MainWindow
         scopes.Add(scope); settings.ActiveModConfigScopeIds[settings.ActiveModConfigProfile] = scope.Id; SettingsStore.Save(settings); RefreshModConfigScopeSelector(); RefreshModConfigPage(); StatusText.Text = $"已新增 Mod 配置范围：{scope.Name}";
     }
 
-    private void DeleteModConfigScope_Click(object sender, RoutedEventArgs e)
+    private void DeleteModConfigScope_Click(object sender, RoutedEventArgs e) => DeleteModConfigScope(EditingModConfigScope());
+
+    private void DeleteModConfigScope(CompatibilityScope scope)
     {
-        var scopes = EnsureModConfigScopes(settings.ActiveModConfigProfile); var scope = EditingModConfigScope(); if (scopes.Count <= 1) { AppDialog.Show(this, "至少需要保留一个 Mod 配置范围。", "无法删除"); return; }
+        var scopes = EnsureModConfigScopes(settings.ActiveModConfigProfile);
+        if (!scopes.Contains(scope)) return;
+        if (scopes.Count <= 1) { AppDialog.Show(this, "至少需要保留一个 Mod 配置范围。", "无法删除"); return; }
         if (AppDialog.Show(this, $"删除“{scope.Name}”及其独立保存的全部 Mod 配置？", "删除适用范围", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        var root = ModConfigScopeRoot(scope); if (scope.Id != "default" && Directory.Exists(root)) Directory.Delete(root, true); scopes.Remove(scope); settings.ActiveModConfigScopeIds[settings.ActiveModConfigProfile] = scopes[0].Id; SettingsStore.Save(settings); RefreshModConfigScopeSelector(); RefreshModConfigPage();
+        var root = ModConfigScopeRoot(scope);
+        if (scope.Id != "default" && Directory.Exists(root)) Directory.Delete(root, true);
+        var active = EditingModConfigScope().Id == scope.Id;
+        scopes.Remove(scope);
+        if (active) settings.ActiveModConfigScopeIds[settings.ActiveModConfigProfile] = scopes[0].Id;
+        SettingsStore.Save(settings);
+        RefreshModConfigScopeSelector();
+        if (active) RefreshModConfigPage();
     }
 
     private CompatibilityScope? ShowScopeEditor(string title, bool includeLoaders)

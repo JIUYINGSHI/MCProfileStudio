@@ -4,6 +4,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -23,11 +24,55 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<PackItem> shaders = [];
     private readonly ObservableCollection<KeyBindingItem> allKeys = [];
     private readonly ObservableCollection<PackItem> disabledPackView = [];
+    private readonly ObservableCollection<PackItem> instancePackView = [];
+    private string[] loadedPackOrder = [];
     private readonly ObservableCollection<PackItem> enabledPackView = [];
     private string instance = "";
     private Dictionary<string, ModInfo> mods = new(StringComparer.OrdinalIgnoreCase);
     private Point dragStart; private bool capturing;
-    private ListBox? disabledPackList, enabledPackList;
+    private Key? pendingBindingModifier;
+    private bool nativeKeyExtended;
+    private int nativeKeyScanCode;
+    private (Button Owner, Action<string> Bind)? mouseBindingCapture;
+
+    private void CaptureKeyboardMessage(ref MSG message, ref bool handled)
+    {
+        if (message.message is 0x0100 or 0x0101 or 0x0104 or 0x0105)
+        {
+            nativeKeyExtended = (message.lParam.ToInt64() & (1L << 24)) != 0;
+            nativeKeyScanCode = (int)((message.lParam.ToInt64() >> 16) & 0xFF) | (nativeKeyExtended ? 0x100 : 0);
+        }
+        // Capture WM_XBUTTONDOWN before a control or Windows handles it as navigation.
+        if (message.message is 0x020B or 0x020D && IsActive && message.hwnd == new WindowInteropHelper(this).Handle)
+        {
+            if (TryCaptureMouseBinding(MinecraftKeyCodes.FromWindowsSideButton(message.wParam))) handled = true;
+        }
+    }
+
+    private bool TryCaptureMouseBinding(string? code)
+    {
+        if (code == null || mouseBindingCapture is not { } capture || !capture.Owner.IsKeyboardFocusWithin) return false;
+        capture.Bind(code);
+        return true;
+    }
+
+    private void TrackBindingMouseInput(Button button, Action cancel)
+    {
+        button.PreviewMouseDown += (_, e) =>
+        {
+            if (ReferenceEquals(mouseBindingCapture?.Owner, button) && TryCaptureMouseBinding(MinecraftKeyCodes.FromMouseButton(e.ChangedButton)))
+                e.Handled = true;
+        };
+        button.LostKeyboardFocus += (_, _) =>
+        {
+            if (!ReferenceEquals(mouseBindingCapture?.Owner, button)) return;
+            mouseBindingCapture = null;
+            cancel();
+        };
+    }
+    private string? CapturedMinecraftKey(Key key) => nativeKeyScanCode == 0
+        ? MinecraftKeyCodes.FromWpf(key, nativeKeyExtended) : MinecraftKeyCodes.FromWindowsScanCode(nativeKeyScanCode);
+    private ListBox? disabledPackList, instancePackList, enabledPackList;
     private readonly DispatcherTimer packDragScrollTimer = new() { Interval = TimeSpan.FromMilliseconds(45) };
     private ListBox? packDragScrollList;
     private int packDragScrollDirection;
@@ -52,6 +97,7 @@ public partial class MainWindow : Window
     private bool syncingConflictCheck;
     private string? selectedPhysicalKey;
     private string draftSelectedShader = "";
+    private int librarySnapshotRevision;
     private CancellationTokenSource? shaderPreviewRefresh;
     private CancellationTokenSource? toastCancellation;
     private Border? toastHost;
@@ -59,18 +105,27 @@ public partial class MainWindow : Window
     private TextBlock? toastTitle;
     private TextBlock? toastMessage;
     private int activePageIndex;
+    private bool isApplying;
     private bool deferredUiInitialized;
 
     private sealed record KeyboardKeySpec(string Key, double X, double Y, double Width = 1, double Height = 1);
     private sealed record KeyboardLayoutSpec(double Width, double Height, IReadOnlyList<KeyboardKeySpec> Keys);
     private static readonly Dictionary<string, KeyboardLayoutSpec> KeyboardLayouts = CreateKeyboardLayouts();
 
-    public MainWindow()
+    public MainWindow() : this(Path.Combine(SettingsStore.Root, "pending-applications.json")) { }
+
+    internal MainWindow(string pendingApplicationFile)
     {
+        this.pendingApplicationFile = pendingApplicationFile;
         packMouseHookProc = PackMouseHookCallback;
         EnsurePackProfiles(); EnsureKeyProfiles(); EnsureFavoriteModProfiles(); draftSelectedShader = settings.SelectedShader; InitializeComponent(); EnableGlobalMouseDragScrolling(); InitializeToastLayer(); packDragScrollTimer.Tick += PackDragScrollTimer_Tick; ApplyMinecraftNavIcons(); PackList.ItemsSource = packs; ShaderList.ItemsSource = shaders; BuildPackManager(); BuildDraftControls(); BuildFavoriteHomeCard(); RefreshFavoriteModStatus(); BuildDataToolsCard(); EnableHomeScrolling();
+        if (PreviewTheme.Enabled) InitializePreviewLayout();
         LayoutCombo.ItemsSource = KeyboardLayouts.Keys; LayoutCombo.SelectedItem = KeyboardLayouts.ContainsKey(settings.KeyboardLayout) ? settings.KeyboardLayout : "108 键全尺寸";
-        SourceInitialized += (_, _) => EnableMica(); Loaded += (_, _) => { RefreshSummary(); FitKeyboard(); }; ContentRendered += InitializeDeferredUi; SizeChanged += (_, _) => FitKeyboard();
+        ComponentDispatcher.ThreadPreprocessMessage += CaptureKeyboardMessage;
+        InitializePendingApplications();
+        TrackBindingMouseInput(CaptureButton, CancelKeyCapture);
+        Closed += (_, _) => ComponentDispatcher.ThreadPreprocessMessage -= CaptureKeyboardMessage;
+        SourceInitialized += (_, _) => { if (!PreviewTheme.Enabled) EnableMica(); }; Loaded += (_, _) => { RefreshSummary(); FitKeyboard(); }; ContentRendered += InitializeDeferredUi; SizeChanged += (_, _) => FitKeyboard();
     }
 
     private async void InitializeDeferredUi(object? sender, EventArgs e)
@@ -82,6 +137,7 @@ public partial class MainWindow : Window
         BuildModConfigPage();
         await Dispatcher.Yield(DispatcherPriority.Background);
         BuildFavoriteModsPage();
+        if (PreviewTheme.Enabled) ReflowPreviewModPages();
         await Dispatcher.Yield(DispatcherPriority.Background);
         await ReloadLibrariesAsync();
         RefreshSummary(); FitKeyboard();
@@ -93,8 +149,9 @@ public partial class MainWindow : Window
         foreach (var item in labels) if (FindNavButton(item.Key) is { } button) button.Content = CreateMinecraftNavContent(item.Key, item.Value);
     }
 
-    private static FrameworkElement CreateMinecraftNavContent(string tag, string label)
+    private FrameworkElement CreateMinecraftNavContent(string tag, string label)
     {
+        if (PreviewTheme.Enabled) return CreatePreviewNavContent(tag, label);
         var icons = new Dictionary<string, string> { ["0"] = "⌂", ["1"] = "▤", ["2"] = "◉", ["3"] = "⌨", ["4"] = "⚙", ["5"] = "☆" };
         var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         panel.Children.Add(new TextBlock { Text = icons.GetValueOrDefault(tag, "•"), FontFamily = new FontFamily("Segoe UI Symbol"), FontSize = 16, Width = 22, Foreground = new SolidColorBrush(Color.FromRgb(198, 213, 227)), TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
@@ -146,7 +203,28 @@ public partial class MainWindow : Window
         var box = new Border { Background = new SolidColorBrush(Color.FromArgb(56, 26, 42, 56)), CornerRadius = new CornerRadius(10), Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 10), Visibility = Visibility.Collapsed };
         var content = new StackPanel(); content.Children.Add(new TextBlock { Text = "键位配置草稿", Foreground = new SolidColorBrush(Color.FromRgb(175, 199, 221)), Margin = new Thickness(0, 0, 0, 7) });
         keyProfileCombo = new ComboBox(); keyProfileCombo.SelectionChanged += KeyProfile_SelectionChanged; content.Children.Add(keyProfileCombo);
-        var buttons = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) }; var importKeys = new Button { Content = "导入 options.txt", Padding = new Thickness(12, 6, 12, 6), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)) }; importKeys.Click += ImportKeyOptions_Click; var add = new Button { Content = "新建", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0) }; add.Click += AddKeyProfile_Click; var rename = new Button { Content = "重命名", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)) }; rename.Click += RenameKeyProfile_Click; var delete = new Button { Content = "删除", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0), Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)) }; delete.Click += DeleteKeyProfile_Click; var save = new Button { Content = "保存配置", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0) }; save.Click += SaveKeyProfile_Click; buttons.Children.Add(importKeys); buttons.Children.Add(add); buttons.Children.Add(rename); buttons.Children.Add(delete); buttons.Children.Add(save); content.Children.Add(buttons); box.Child = content; keyProfileManagerPanel = box;
+        var buttons = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) }; var importKeys = new Button { Content = "导入 options.txt", Padding = new Thickness(12, 6, 12, 6), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)) }; importKeys.Click += ImportKeyOptions_Click; var add = new Button { Content = "新建", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0) }; add.Click += AddKeyProfile_Click; var rename = new Button { Content = "重命名", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)) }; rename.Click += RenameKeyProfile_Click; var delete = new Button { Content = "删除", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0), Background = PreviewTheme.DangerFill }; delete.Click += DeleteKeyProfile_Click; var save = new Button { Content = "保存配置", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0) }; save.Click += SaveKeyProfile_Click; buttons.Children.Add(importKeys); buttons.Children.Add(add); buttons.Children.Add(rename); buttons.Children.Add(delete); buttons.Children.Add(save); content.Children.Add(buttons); box.Child = content; keyProfileManagerPanel = box;
+        importKeys.Content = "从文件导入草稿";
+        importKeys.ToolTip = "将文件键位读入编辑草稿；保存后才会更新方案。切换整合包请使用“选择实例”。";
+        var restoreSavedKeys = new Button { Content = "恢复已保存方案", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0) };
+        restoreSavedKeys.Click += (_, _) =>
+        {
+            if (IsKeyProfileDirty() && AppDialog.Show(this, "恢复已保存方案将丢弃当前键位草稿，是否继续？", "恢复键位方案", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            ApplyKeyProfileDraft();
+            StatusText.Text = $"已恢复键位方案：{settings.ActiveKeyProfile}；匹配 {allKeys.Count(item => item.Remember)} / {allKeys.Count} 项";
+        };
+        buttons.Children.Add(restoreSavedKeys);
+        if (PreviewTheme.Enabled)
+        {
+            EnablePreviewItemRemoval<string>(keyProfileCombo, DeleteKeyProfile);
+            buttons.Children.Clear();
+            content.Children.Remove(buttons);
+            save.ClearValue(PaddingProperty);
+            var queue = PreviewAction("下次退出后自动应用键位", QueueKeyApplication_Click);
+            var live = PreviewAction("发送键位到游戏（测试）", SendLiveKeyApplication_Click);
+            var cancelQueue = PreviewAction("取消当前实例的待应用配置", CancelPendingApplication_Click);
+            content.Children.Add(PreviewToolbar(save, PreviewMore("键位方案操作", add, rename, importKeys, restoreSavedKeys, queue, live, cancelQueue)));
+        }
         keyProfileManagerButton = new Button { HorizontalAlignment = HorizontalAlignment.Stretch, Background = new SolidColorBrush(Color.FromRgb(47, 47, 47)), Margin = new Thickness(0, 10, 0, 0) }; keyProfileManagerButton.Click += (_, _) => { if (keyProfileManagerPanel == null) return; keyProfileManagerPanel.Visibility = keyProfileManagerPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; keyProfileManagerButton.Content = $"键位方案：{settings.ActiveKeyProfile}  {(keyProfileManagerPanel.Visibility == Visibility.Visible ? "▲" : "▼")}"; };
         var languagePanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
         languagePanel.Children.Add(new TextBlock { Text = "键位名称显示", Foreground = new SolidColorBrush(Color.FromRgb(175, 199, 221)), Margin = new Thickness(0, 0, 0, 6) });
@@ -217,16 +295,56 @@ public partial class MainWindow : Window
         activePageIndex = index;
         ApplyInstanceButton.Visibility = index is >= 1 and <= 3 ? Visibility.Visible : Visibility.Collapsed;
         HomePage.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed; PacksPage.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed; ShadersPage.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed; KeysPage.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed; if (modConfigsPage != null) modConfigsPage.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed; if (favoriteModsPage != null) favoriteModsPage.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
+        if (PreviewTheme.Enabled)
+        {
+            UpdatePreviewPage(index);
+            AnimatePreviewPage(index);
+            if (index == 6) return;
+        }
         PageTitle.Text = new[] { "概览", "资源包排序", "光影包覆盖", "可视化键位", "Mod 配置", "Mod 收藏与下载" }[index];
         PageSubtitle.Text = new[] { "选择整合包实例，然后统一应用资源与键位。", "拖动调整优先级；不会阻止版本不兼容的资源包。", "固定库存，一键覆盖到任意新整合包。", "从键盘占用定位冲突，再按 Mod 保存专属键位。", "管理不写入 options.txt 的独立快捷键、开关和列表配置。", "从 Modrinth、CurseForge 与 GitHub 收藏 Mod，并为新实例选择兼容版本。" }[index];
     }
 
-    private string? PickFolder(string title) { var d = new OpenFolderDialog { Title = title, Multiselect = false }; return d.ShowDialog(this) == true ? d.FolderName : null; }
+    private string? PickFolder(string title)
+    {
+        try
+        {
+            var dialog = new OpenFolderDialog { Title = title, Multiselect = false };
+            return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException)
+        {
+            AppLog.Error(title, ex);
+            ShowToast("无法选择文件夹", ex.Message, false);
+            return null;
+        }
+    }
     private void PickInstance_Click(object sender, RoutedEventArgs e)
     {
         var path = PickFolder("选择 Minecraft 游戏文件夹"); if (path == null) return;
-        instance = path; InstanceLabel.Text = path; LoadInstance();
-        if (!File.Exists(Path.Combine(path, "options.txt"))) ShowToast("实例已导入", "首次应用时将创建 options.txt。", true, 3600);
+        if (IsKeyProfileDirty())
+        {
+            var choice = AppDialog.Show(this, "当前键位修改尚未保存。是否保存到当前方案再切换实例？选择“否”将丢弃当前草稿。", "切换实例", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+            if (choice == MessageBoxResult.Cancel) return;
+            if (choice == MessageBoxResult.Yes) SaveKeyProfile_Click(null, new RoutedEventArgs());
+        }
+        var previous = instance;
+        try
+        {
+            instance = path;
+            LoadInstance();
+            InstanceLabel.Text = path;
+            if (!MinecraftConfig.HasInitializedClientOptions(MinecraftConfig.ReadOptions(path)))
+                ShowToast("实例已导入", "首次启动并正常退出游戏后，即可应用键位和 Mod 配置。", true, 5200);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
+        {
+            AppLog.Error("导入实例失败", ex);
+            instance = previous;
+            try { LoadInstance(); }
+            catch (Exception reloadError) { AppLog.Error("恢复之前的实例显示失败", reloadError); }
+            ShowToast("无法导入实例", ex.Message, false, 5200);
+        }
     }
     private void ImportOptions_Click(object sender, RoutedEventArgs e)
     {
@@ -234,19 +352,20 @@ public partial class MainWindow : Window
         var choice = ShowImportChoice(); if (choice == null) return; var options = MinecraftConfig.ReadOptionsFile(picker.FileName); var directory = Path.GetDirectoryName(picker.FileName) ?? "";
         if (options.Count == 0) { AppDialog.Show(this, "没有从该文件读取到有效的 Minecraft 设置。", "导入失败", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
         var importedPackCount = 0; var changedKeyCount = 0;
-        if (choice.Value.Packs && options.TryGetValue("resourcePacks", out var rawPacks))
-        {
-            var imported = MinecraftConfig.ParseResourcePacks(rawPacks); importedPackCount = imported.Count; ApplyImportedPackDraft(imported, directory);
-        }
         if (choice.Value.Shader)
         {
-            var shader = MinecraftConfig.ReadShaderSelection(directory); if (!string.IsNullOrWhiteSpace(shader)) { draftSelectedShader = shader; ShaderList.SelectedItem = shaders.FirstOrDefault(x => x.Name.Equals(shader, StringComparison.OrdinalIgnoreCase)); SelectedShaderName.Text = shader; }
+            var shader = MinecraftConfig.ReadShaderSelection(directory);
+            if (!string.IsNullOrWhiteSpace(shader)) SelectShaderDraft(shader);
         }
         if (choice.Value.Keys)
         {
             changedKeyCount = CountImportedKeyDifferences(options);
             instance = directory; InstanceLabel.Text = directory; LoadKeysFromOptions(options, directory, true);
             KeySearch.Clear(); ConflictOnly.IsChecked = false; selectedPhysicalKey = null; if (ModFilter.Items.Count > 0) ModFilter.SelectedIndex = 0; RefreshKeyList();
+        }
+        if (choice.Value.Packs && options.TryGetValue("resourcePacks", out var rawPacks))
+        {
+            var imported = MinecraftConfig.ParseResourcePacks(rawPacks); importedPackCount = imported.Count; ApplyImportedPackDraft(imported, directory);
         }
         if (packProfileCombo != null) packProfileCombo.ToolTip = "当前页面正在显示从 options.txt 导入的未保存草稿";
         if (keyProfileCombo != null) keyProfileCombo.ToolTip = "当前页面正在显示从 options.txt 导入的未保存草稿";
@@ -273,7 +392,7 @@ public partial class MainWindow : Window
     {
         var file = PickOptionsFile("光影选择"); if (file == null) return; var shader = MinecraftConfig.ReadShaderSelection(Path.GetDirectoryName(file) ?? "");
         if (string.IsNullOrWhiteSpace(shader)) { AppDialog.Show(this, "没有在 options.txt 同目录的 Iris、Oculus 或 OptiFine 配置中找到光影选择。", "无法导入", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-        draftSelectedShader = shader; ShaderList.SelectedItem = shaders.FirstOrDefault(item => item.Name.Equals(shader, StringComparison.OrdinalIgnoreCase)); SelectedShaderName.Text = shader;
+        SelectShaderDraft(shader);
         StatusText.Text = $"已导入光影选择：{shader}（尚未保存）";
     }
 
@@ -296,13 +415,26 @@ public partial class MainWindow : Window
 
     private void ApplyImportedPackDraft(IReadOnlyList<string> imported, string sourceDirectory)
     {
-        var available = packs.ToDictionary(item => item.Name, StringComparer.OrdinalIgnoreCase);
-        var instancePacks = new ObservableCollection<PackItem>(); LoadPacks(Path.Combine(sourceDirectory, "resourcepacks"), instancePacks, false);
-        foreach (var item in instancePacks) available.TryAdd(item.Name, item);
-        foreach (var name in imported) available.TryAdd(name, new PackItem { Name = name, Description = "options.txt 引用了该资源包，但固定库与实例目录中均未找到文件。" });
-        var rank = imported.AsEnumerable().Reverse().Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index, StringComparer.OrdinalIgnoreCase);
-        var sorted = available.Values.OrderBy(item => rank.TryGetValue(item.Name, out var index) ? index : int.MaxValue).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        packs.Clear(); foreach (var item in sorted) { item.Enabled = rank.ContainsKey(item.Name); packs.Add(item); }
+        var available = ScanResourcePackCatalog(settings.PackLibrary, instance)
+            .ToDictionary(item => item.ProfileId, StringComparer.OrdinalIgnoreCase);
+        var source = string.Equals(sourceDirectory, instance, StringComparison.OrdinalIgnoreCase)
+            ? available.Values.ToList() : ReadResourcePackSources(settings.PackLibrary, sourceDirectory);
+        var selected = new List<PackItem>();
+        foreach (var name in imported.AsEnumerable().Reverse().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var match = source.FirstOrDefault(item => string.Equals(item.InstanceFileName, name, StringComparison.OrdinalIgnoreCase))
+                ?? source.FirstOrDefault(item => !item.IsInstancePack && item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (match != null && available.Remove(match.ProfileId, out var item)) selected.Add(item);
+        }
+        packs.Clear();
+        foreach (var item in selected) { item.Enabled = true; packs.Add(item); }
+        foreach (var item in available.Values.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            item.Enabled = false;
+            packs.Add(item);
+        }
+        if (selected.Count < imported.Count)
+            ShowToast("部分资源包未导入", $"当前实例与固定库共匹配到 {selected.Count} / {imported.Count} 个资源包。", false, 4200);
         RefreshPackColumns(); RefreshSummary();
     }
     private (bool Packs, bool Shader, bool Keys)? ShowImportChoice()
@@ -319,7 +451,15 @@ public partial class MainWindow : Window
     }
     private void LoadKeysFromOptions(Dictionary<string, string> options, string sourceDirectory, bool includeInDraft)
     {
-        mods = MinecraftConfig.ScanMods(sourceDirectory); allKeys.Clear(); selectedPhysicalKey = null;
+        LoadKeyBindings(options, sourceDirectory, includeInDraft);
+        RefreshPackRangeSelector(true); ReloadLibraries(); RefreshModConfigScopeSelector(true); RefreshModConfigPage(); RefreshSummary(); DetectAndSelectInstanceEnvironment(true); RefreshFavoriteScopeSelector(true); RefreshFavoriteList(); RefreshFavoriteModStatus(); UpdatePreviewInstanceLogo();
+        StatusText.Text = $"已导入 {Path.GetFileName(instance)}：{allKeys.Select(k => k.ModId).Distinct().Count()} 个有键位 Mod，{allKeys.Count} 个键位";
+    }
+
+    private void LoadKeyBindings(Dictionary<string, string> options, string sourceDirectory, bool includeInDraft,
+        Dictionary<string, ModInfo>? installed = null)
+    {
+        mods = installed ?? MinecraftConfig.ScanMods(sourceDirectory); allKeys.Clear(); selectedPhysicalKey = null;
         foreach (var pair in options.Where(p => p.Key.StartsWith("key_", StringComparison.Ordinal)))
         {
             var mod = MinecraftConfig.MatchKeyToMod(pair.Key, mods); var translationKey = pair.Key[4..];
@@ -328,46 +468,110 @@ public partial class MainWindow : Window
             var item = new KeyBindingItem { OptionKey = pair.Key, DisplayName = string.IsNullOrWhiteSpace(chinese) ? english : chinese, FunctionEnglish = english, FunctionChinese = chinese, DisplayLanguage = settings.KeyDisplayLanguage, ModId = mod.Id, ModDisplayName = mod.DisplayName, IsLibrary = mod.IsLibrary, OriginalValue = pair.Value, Value = pair.Value, Remember = includeInDraft };
             if (!includeInDraft && settings.KeyProfiles.TryGetValue(settings.ActiveKeyProfile, out var keyProfile)) { if (TryGetProfileBinding(keyProfile, item, out var saved)) { item.Value = saved; item.Remember = true; } item.CountsAsConflict = !keyProfile.ConflictExcluded.Contains(pair.Key); } allKeys.Add(item);
         }
-        ModFilter.ItemsSource = new[] { "全部有键位的 Mod" }.Concat(allKeys.GroupBy(k => k.ModId).Select(g => g.First().ModDisplayName).Order()).ToList(); ModFilter.SelectedIndex = 0; RefreshKeyList(); BuildKeyboard(); RefreshPackRangeSelector(true); ReloadLibraries(); RefreshModConfigScopeSelector(true); RefreshModConfigPage(); RefreshSummary(); DetectAndSelectInstanceEnvironment(true); RefreshFavoriteScopeSelector(true); RefreshFavoriteList(); RefreshFavoriteModStatus(); StatusText.Text = $"已导入 {Path.GetFileName(instance)}：{allKeys.Select(k => k.ModId).Distinct().Count()} 个有键位 Mod，{allKeys.Count} 个键位";
+        ModFilter.ItemsSource = new[] { "全部有键位的 Mod" }.Concat(allKeys.GroupBy(k => k.ModId).Select(g => g.First().ModDisplayName).Order()).ToList();
+        ModFilter.SelectedIndex = 0;
+        RefreshKeyList();
+        BuildKeyboard();
     }
     private static string Humanize(string key) => key.Replace("key_key.", "").Replace("key_", "").Replace('.', ' ').Replace('_', ' ');
-    private void PickPackLibrary_Click(object sender, RoutedEventArgs e) { var p = PickFolder("选择固定资源包存放目录"); if (p != null) { settings.PackLibrary = p; SaveAndReload(); } }
-    private void PickShaderLibrary_Click(object sender, RoutedEventArgs e) { var p = PickFolder("选择固定光影包存放目录"); if (p != null) { settings.ShaderLibrary = p; SaveAndReload(); } }
-    private void SaveAndReload() { SettingsStore.Save(settings); ReloadLibraries(); RefreshSummary(); }
+    private void PickPackLibrary_Click(object sender, RoutedEventArgs e) => PickLibrary(false);
+    private void PickShaderLibrary_Click(object sender, RoutedEventArgs e) => PickLibrary(true);
+    private void PickLibrary(bool shader)
+    {
+        var path = PickFolder(shader ? "选择固定光影包存放目录" : "选择固定资源包存放目录");
+        if (path == null) return;
+        var previous = shader ? settings.ShaderLibrary : settings.PackLibrary;
+        void SetLibrary(string value) { if (shader) settings.ShaderLibrary = value; else settings.PackLibrary = value; }
+        try
+        {
+            SetLibrary(path);
+            ReloadLibraries();
+            SettingsStore.Save(settings);
+            RefreshSummary();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            AppLog.Error("更改固定库失败", ex);
+            SetLibrary(previous);
+            try { ReloadLibraries(); RefreshSummary(); }
+            catch (Exception reloadError) { AppLog.Error("恢复之前的固定库显示失败", reloadError); }
+            ShowToast("无法更改固定库", ex.Message, false, 5200);
+        }
+    }
     private void ReloadLibraries()
     {
-        ApplyLibrarySnapshot(ScanPacks(settings.PackLibrary, false), ScanPacks(settings.ShaderLibrary, true));
+        librarySnapshotRevision++;
+        ApplyLibrarySnapshot(ScanResourcePackCatalog(settings.PackLibrary, instance), ScanShaders(settings.ShaderLibrary));
     }
 
     private async Task ReloadLibrariesAsync()
     {
-        var packLibrary = settings.PackLibrary; var shaderLibrary = settings.ShaderLibrary;
+        var packLibrary = settings.PackLibrary; var shaderLibrary = settings.ShaderLibrary; var target = instance;
         StatusText.Text = "正在后台读取资源包与光影包…";
-        var snapshot = await Task.Run(() => (Packs: ScanPacks(packLibrary, false), Shaders: ScanPacks(shaderLibrary, true)));
-        ApplyLibrarySnapshot(snapshot.Packs, snapshot.Shaders);
-        StatusText.Text = "就绪";
+        var revision = ++librarySnapshotRevision;
+        try
+        {
+            var snapshot = await Task.Run(() => (Packs: ScanResourcePackCatalog(packLibrary, target), Shaders: ScanShaders(shaderLibrary)));
+            if (revision != librarySnapshotRevision) return;
+            ApplyLibrarySnapshot(snapshot.Packs, snapshot.Shaders);
+            StatusText.Text = "就绪";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            AppLog.Error("后台读取固定库失败", ex);
+            if (revision == librarySnapshotRevision) ShowToast("无法读取固定库", ex.Message, false, 5200);
+        }
     }
 
     private void ApplyLibrarySnapshot(List<PackItem> scannedPacks, List<PackItem> scannedShaders)
     {
-        var profile = settings.PackProfiles[settings.ActivePackProfile]; var range = EditingPackRange(profile); var order = range.PackOrder.Select((n, i) => (n, i)).ToDictionary(x => x.n, x => x.i, StringComparer.OrdinalIgnoreCase); var sorted = scannedPacks.OrderBy(p => order.TryGetValue(p.Name, out var i) ? i : int.MaxValue).ThenBy(p => p.Name).ToList(); packs.Clear(); foreach (var p in sorted) { p.Enabled = range.EnabledPacks.Contains(p.Name, StringComparer.OrdinalIgnoreCase); packs.Add(p); }
-        shaders.Clear(); foreach (var shader in scannedShaders) shaders.Add(shader); ShaderList.SelectedItem = shaders.FirstOrDefault(s => s.Name.Equals(draftSelectedShader, StringComparison.OrdinalIgnoreCase)); BeginOnlineShaderPreviewRefresh(); PackPathText.Text = string.IsNullOrWhiteSpace(settings.PackLibrary) ? "尚未设置" : settings.PackLibrary; RefreshPackColumns();
+        var profile = settings.PackProfiles[settings.ActivePackProfile];
+        var resolved = ResolvePackDraft(scannedPacks, EditingPackRange(profile), instance);
+        packs.Clear();
+        foreach (var pack in resolved) packs.Add(pack);
+        loadedPackOrder = EnabledPackOrder();
+        shaders.Clear();
+        foreach (var shader in scannedShaders) shaders.Add(shader);
+        SelectShaderDraft(draftSelectedShader);
+        BeginOnlineShaderPreviewRefresh(); PackPathText.Text = string.IsNullOrWhiteSpace(settings.PackLibrary) ? "尚未设置" : settings.PackLibrary; RefreshPackColumns();
     }
 
     private void ApplyPackRangeToLoadedLibrary()
     {
         if (!settings.PackProfiles.TryGetValue(settings.ActivePackProfile, out var profile)) return;
-        var range = EditingPackRange(profile);
-        var order = range.PackOrder.Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index, StringComparer.OrdinalIgnoreCase);
-        var desired = packs.OrderBy(item => order.TryGetValue(item.Name, out var index) ? index : int.MaxValue).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        foreach (var item in desired) item.Enabled = range.EnabledPacks.Contains(item.Name, StringComparer.OrdinalIgnoreCase);
+        var desired = ResolvePackDraft(packs, EditingPackRange(profile), instance);
         for (var target = 0; target < desired.Count; target++)
         {
             var current = packs.IndexOf(desired[target]);
             if (current >= 0 && current != target) packs.Move(current, target);
         }
+        loadedPackOrder = EnabledPackOrder();
         RefreshPackColumns();
         RefreshSummary();
+    }
+
+    private static List<PackItem> ResolvePackDraft(IEnumerable<PackItem> catalog, PackVersionRange range, string target)
+    {
+        var items = catalog.ToList();
+        var shared = items.Where(item => !item.IsInstancePack).Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var ranks = range.PackOrder.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index, StringComparer.OrdinalIgnoreCase);
+        var enabled = range.EnabledPacks.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var current = string.IsNullOrWhiteSpace(target) ? [] :
+            MinecraftConfig.ParseResourcePacks(MinecraftConfig.ReadOptions(target).GetValueOrDefault("resourcePacks", ""));
+        var currentRanks = current.AsEnumerable().Reverse().Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index, StringComparer.OrdinalIgnoreCase);
+        string ConfigId(PackItem item) => item.IsInstancePack && !ranks.ContainsKey(item.ProfileId)
+            && !enabled.Contains(item.ProfileId) && !shared.Contains(item.Name) ? item.Name : item.ProfileId;
+        foreach (var item in items)
+        {
+            var id = ConfigId(item);
+            item.Enabled = enabled.Contains(id) || (!ranks.ContainsKey(id) && (item.IsInstancePack || ranks.Count == 0 && enabled.Count == 0)
+                && item.InstanceFileName is { } name && currentRanks.ContainsKey(name));
+        }
+        return items.OrderBy(item => ranks.GetValueOrDefault(ConfigId(item), int.MaxValue))
+            .ThenBy(item => item.InstanceFileName is { } name ? currentRanks.GetValueOrDefault(name, int.MaxValue) : int.MaxValue)
+            .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private async void BeginOnlineShaderPreviewRefresh()
@@ -391,32 +595,103 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(result.Item.PreviewPath)) continue;
             result.Item.PreviewPath = result.Path; result.Item.PreviewImage = LoadThumbnail(result.Path, 360); settings.ShaderPreviews[result.Item.Name] = result.Path;
         }
-        if (!found.IsEmpty) { SettingsStore.Save(settings); if (ShaderList.SelectedItem is PackItem selected && !string.IsNullOrWhiteSpace(selected.PreviewPath)) { SetImage(ShaderPreview, selected.PreviewPath); ShaderPreviewEmpty.Visibility = Visibility.Collapsed; } }
+        if (!found.IsEmpty) { SettingsStore.Save(settings); UpdateShaderPreview(); }
     }
-    private void LoadPacks(string folder, ObservableCollection<PackItem> target, bool shader)
+    private List<PackItem> ScanResourcePackCatalog(string library, string target)
     {
-        target.Clear(); foreach (var item in ScanPacks(folder, shader)) target.Add(item);
+        var result = ReadResourcePackSources(library, target);
+        var format = MinecraftConfig.ReadPackFormatFromInstance(target);
+        foreach (var pack in result) LoadPackMetadata(pack, false, format);
+        return result;
     }
 
-    private List<PackItem> ScanPacks(string folder, bool shader)
+    private static List<PackItem> ReadResourcePackSources(string library, string target)
     {
-        var result = new List<PackItem>(); if (!Directory.Exists(folder)) return result;
-        foreach (var path in Directory.EnumerateFileSystemEntries(folder).Where(p => Directory.Exists(p) || Path.GetExtension(p).Equals(".zip", StringComparison.OrdinalIgnoreCase)))
-        { var name = Path.GetFileName(path); var preview = shader && settings.ShaderPreviews.TryGetValue(name, out var saved) ? saved : shader ? FindSidecarPreview(path) : MinecraftConfig.ExtractPackPreview(path); var banner = shader ? "" : PackBannerGenerator.GetOrCreate(path); var description = shader ? "光影效果预览" : MinecraftConfig.ReadPackDescription(path); var compatibility = shader || string.IsNullOrWhiteSpace(instance) ? "" : MinecraftConfig.GetResourcePackCompatibility(instance, path); result.Add(new() { Name = name, FullPath = path, PreviewPath = preview, PreviewImage = shader ? LoadThumbnail(preview, 360) : LoadCroppedPackIcon(preview, 128), BannerImage = LoadThumbnail(banner, 720), IsFontBanner = !string.IsNullOrWhiteSpace(banner), CompatibilityNotice = compatibility, Description = string.IsNullOrWhiteSpace(compatibility) ? description : compatibility + "\n" + description }); }
+        var shared = ReadPackEntries(library);
+        var local = string.IsNullOrWhiteSpace(target) ? [] : ReadPackEntries(Path.Combine(target, "resourcepacks"));
+        return ResourcePackSources.Combine(shared, local);
+    }
+
+    private static List<PackItem> ReadPackEntries(string folder)
+    {
+        if (!Directory.Exists(folder)) return [];
+        return Directory.EnumerateFileSystemEntries(folder)
+            .Where(path => Directory.Exists(path) || File.Exists(path) && Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+            .Select(path => new PackItem { Name = Path.GetFileName(path), FullPath = path }).ToList();
+    }
+
+    private List<PackItem> ScanShaders(string folder)
+    {
+        var result = ReadPackEntries(folder);
+        foreach (var pack in result) LoadPackMetadata(pack, true, null);
         return result;
+    }
+
+    private void LoadPackMetadata(PackItem pack, bool shader, int? format)
+    {
+        var path = pack.FullPath;
+        var preview = shader && settings.ShaderPreviews.TryGetValue(pack.Name, out var saved) ? saved
+            : shader ? FindSidecarPreview(path) : MinecraftConfig.ExtractPackPreview(path);
+        var banner = shader ? "" : PackBannerGenerator.GetOrCreate(path);
+        var description = shader ? "光影效果预览" : MinecraftConfig.ReadPackDescription(path);
+        var compatibility = shader ? "" : MinecraftConfig.GetResourcePackCompatibility(format, path);
+        pack.PreviewPath = preview;
+        pack.PreviewImage = shader ? LoadThumbnail(preview, 360) : LoadCroppedPackIcon(preview, 128);
+        pack.BannerImage = LoadThumbnail(banner, 720);
+        pack.IsFontBanner = !string.IsNullOrWhiteSpace(banner);
+        pack.CompatibilityNotice = compatibility;
+        pack.Description = compatibility.Length == 0 ? description : compatibility + "\n" + description;
     }
     private static string FindSidecarPreview(string shaderPath) { var dir = Path.GetDirectoryName(shaderPath) ?? ""; var stem = Path.GetFileNameWithoutExtension(shaderPath); foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp" }) { var image = Path.Combine(dir, stem + ext); if (File.Exists(image)) return image; } return ""; }
     private void ShaderList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ShaderList.SelectedItem is not PackItem p) return; draftSelectedShader = p.Name; SelectedShaderName.Text = p.Name; SetImage(ShaderPreview, p.PreviewPath); ShaderPreviewEmpty.Visibility = string.IsNullOrWhiteSpace(p.PreviewPath) ? Visibility.Visible : Visibility.Collapsed;
+        if (ShaderList.SelectedItem is PackItem shader) draftSelectedShader = shader.Name;
+        UpdateShaderPreview();
+    }
+
+    private void SelectShaderDraft(string name)
+    {
+        draftSelectedShader = name;
+        var selected = MinecraftConfig.FindShaderPack(shaders, name);
+        if (selected != null) draftSelectedShader = selected.Name;
+        if (ReferenceEquals(ShaderList.SelectedItem, selected)) UpdateShaderPreview();
+        else ShaderList.SelectedItem = selected;
+    }
+
+    private void UpdateShaderPreview()
+    {
+        var selected = ShaderList.SelectedItem as PackItem;
+        SelectedShaderName.Text = selected?.Name ?? (string.IsNullOrWhiteSpace(draftSelectedShader)
+            ? "请选择一个光影包" : $"固定库中找不到：{draftSelectedShader}");
+        ShaderPreview.Source = selected == null ? null : LoadThumbnail(selected.PreviewPath, 1200);
+        ShaderPreviewEmpty.Visibility = ShaderPreview.Source == null ? Visibility.Visible : Visibility.Collapsed;
     }
     private void PickShaderPreview_Click(object sender, RoutedEventArgs e)
     {
         if (ShaderList.SelectedItem is not PackItem p) { AppDialog.Show(this, "请先选择一个光影包。"); return; }
         var d = new OpenFileDialog { Title = "选择该光影包的效果图", Filter = "图片|*.png;*.jpg;*.jpeg;*.webp;*.bmp" }; if (d.ShowDialog(this) != true) return;
-        var dir = Path.Combine(SettingsStore.Root, "shader-previews"); Directory.CreateDirectory(dir); var target = Path.Combine(dir, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(p.Name)))[..16] + Path.GetExtension(d.FileName)); File.Copy(d.FileName, target, true); settings.ShaderPreviews[p.Name] = target; p.PreviewPath = target; SettingsStore.Save(settings); ReloadLibraries();
+        var thumbnail = LoadThumbnail(d.FileName, 360);
+        if (thumbnail == null)
+        {
+            ShowToast("无法读取效果图", "请选择可正常打开的图片。", false, 5200);
+            return;
+        }
+        try
+        {
+            var dir = Path.Combine(SettingsStore.Root, "shader-previews"); Directory.CreateDirectory(dir); var target = Path.Combine(dir, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(p.Name)))[..16] + Path.GetExtension(d.FileName));
+            if (!string.Equals(d.FileName, target, StringComparison.OrdinalIgnoreCase)) File.Copy(d.FileName, target, true);
+            settings.ShaderPreviews[p.Name] = target;
+            p.PreviewPath = target;
+            p.PreviewImage = thumbnail;
+            SettingsStore.Save(settings);
+            UpdateShaderPreview();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Error("保存光影效果图失败", ex);
+            ShowToast("无法保存效果图", ex.Message, false, 5200);
+        }
     }
-    private static void SetImage(Image image, string path) { image.Source = string.IsNullOrWhiteSpace(path) || !File.Exists(path) ? null : new BitmapImage(new Uri(path)); }
     private static BitmapSource? LoadThumbnail(string path, int width)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
@@ -472,27 +747,59 @@ public partial class MainWindow : Window
     }
     private void PackList_Drop(object sender, DragEventArgs e)
     {
-        StopPackDragAutoScroll(); if (e.Data.GetData(typeof(PackItem)) is not PackItem || sender is not ListBox) return;
+        StopPackDragAutoScroll();
+        if (e.Data.GetData(typeof(PackItem)) is not PackItem pack || sender is not ListBox list || !CanDropPack(list, pack))
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+        PreviewPackPosition(list, e.GetPosition(list));
         e.Effects = DragDropEffects.Move; e.Handled = true; StatusText.Text = "资源包配置已修改（尚未保存）";
     }
-    private void SavePackProfile() { var profile = settings.PackProfiles[settings.ActivePackProfile]; var range = EditingPackRange(profile); range.PackOrder = packs.Select(p => p.Name).ToList(); range.EnabledPacks = packs.Where(p => p.Enabled).Select(p => p.Name).ToList(); profile.PackOrder = range.PackOrder.ToList(); profile.EnabledPacks = range.EnabledPacks.ToList(); settings.PackOrder = range.PackOrder.ToList(); settings.EnabledPacks = range.EnabledPacks.ToList(); settings.SelectedShader = draftSelectedShader; SettingsStore.Save(settings); if (packProfileCombo != null) packProfileCombo.ToolTip = null; StatusText.Text = $"已保存资源包配置：{settings.ActivePackProfile} / {range.Name}"; }
+    private string[] EnabledPackOrder() => packs.Where(pack => pack.Enabled).Select(pack => pack.ProfileId).ToArray();
+
+    private void SavePackProfile()
+    {
+        var profile = settings.PackProfiles[settings.ActivePackProfile];
+        var range = EditingPackRange(profile);
+        var visible = packs.Select(pack => pack.ProfileId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        loadedPackOrder = EnabledPackOrder();
+        range.PackOrder = packs.Select(pack => pack.ProfileId).Concat(range.PackOrder.Where(id => !visible.Contains(id))).ToList();
+        range.EnabledPacks = loadedPackOrder.Concat(range.EnabledPacks.Where(id => !visible.Contains(id))).ToList();
+        profile.PackOrder = range.PackOrder.ToList();
+        profile.EnabledPacks = range.EnabledPacks.ToList();
+        settings.PackOrder = range.PackOrder.ToList();
+        settings.EnabledPacks = range.EnabledPacks.ToList();
+        settings.SelectedShader = draftSelectedShader;
+        SettingsStore.Save(settings);
+        if (packProfileCombo != null) packProfileCombo.ToolTip = null;
+        StatusText.Text = $"已保存资源包配置：{settings.ActivePackProfile} / {range.Name}";
+    }
 
     private void RefreshPackLibrary()
     {
-        var draft = packs.Select((item, index) => (item.Name, item.Enabled, index)).ToDictionary(x => x.Name, StringComparer.OrdinalIgnoreCase);
-        var oldNames = draft.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase); var scanned = new ObservableCollection<PackItem>(); LoadPacks(settings.PackLibrary, scanned, false);
-        var profile = settings.PackProfiles[settings.ActivePackProfile]; var range = EditingPackRange(profile); var savedOrder = range.PackOrder.Select((name, index) => (name, index)).ToDictionary(x => x.name, x => x.index, StringComparer.OrdinalIgnoreCase);
-        var ordered = scanned.OrderBy(item => draft.TryGetValue(item.Name, out var state) ? 0 : savedOrder.ContainsKey(item.Name) ? 1 : 2)
-            .ThenBy(item => draft.TryGetValue(item.Name, out var state) ? state.index : savedOrder.TryGetValue(item.Name, out var index) ? index : int.MaxValue)
-            .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        List<PackItem> catalog;
+        try { catalog = ScanResourcePackCatalog(settings.PackLibrary, instance); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            AppLog.Error("刷新资源包失败", ex);
+            ShowToast("无法刷新资源包", ex.Message, false, 5200);
+            return;
+        }
+        var draft = packs.Select((item, index) => (item.ProfileId, item.Enabled, index)).ToDictionary(x => x.ProfileId, StringComparer.OrdinalIgnoreCase);
+        var oldNames = draft.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var profile = settings.PackProfiles[settings.ActivePackProfile];
+        var scanned = ResolvePackDraft(catalog, EditingPackRange(profile), instance);
+        var ordered = scanned.OrderBy(item => draft.TryGetValue(item.ProfileId, out var state) ? state.index : int.MaxValue).ToList();
         packs.Clear();
         foreach (var item in ordered)
         {
-            item.Enabled = draft.TryGetValue(item.Name, out var state) ? state.Enabled : range.EnabledPacks.Contains(item.Name, StringComparer.OrdinalIgnoreCase);
+            if (draft.TryGetValue(item.ProfileId, out var state)) item.Enabled = state.Enabled;
             packs.Add(item);
         }
         RefreshPackColumns(); RefreshSummary();
-        var newNames = packs.Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase); var added = newNames.Except(oldNames, StringComparer.OrdinalIgnoreCase).Count(); var removed = oldNames.Except(newNames, StringComparer.OrdinalIgnoreCase).Count();
+        var newNames = packs.Select(item => item.ProfileId).ToHashSet(StringComparer.OrdinalIgnoreCase); var added = newNames.Except(oldNames, StringComparer.OrdinalIgnoreCase).Count(); var removed = oldNames.Except(newNames, StringComparer.OrdinalIgnoreCase).Count();
         StatusText.Text = $"已刷新资源包：共 {packs.Count} 个，新增 {added} 个，移除 {removed} 个（当前草稿未保存）";
         ShowToast("资源包已刷新", $"新增 {added} 个，移除 {removed} 个。", true, 2600);
     }
@@ -500,25 +807,67 @@ public partial class MainWindow : Window
     private void BuildPackManager()
     {
         var template = new DataTemplate { VisualTree = new FrameworkElementFactory(typeof(PackCard)) }; PacksPage.Children.Clear(); PacksPage.ColumnDefinitions.Clear(); PacksPage.RowDefinitions.Clear(); PacksPage.RowDefinitions.Add(new() { Height = GridLength.Auto }); PacksPage.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
-        PacksPage.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); PacksPage.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        PacksPage.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        PacksPage.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        PacksPage.ColumnDefinitions.Add(new() { Width = new GridLength(1.2, GridUnitType.Star) });
         var profileBar = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
-        var profileTools = new WrapPanel(); profileTools.Children.Add(new TextBlock { Text = "资源包配置", Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), FontSize = 15 }); packProfileCombo = new ComboBox { Width = 210, ItemsSource = settings.PackProfiles.Keys.Order().ToList(), SelectedItem = settings.ActivePackProfile }; packProfileCombo.SelectionChanged += PackProfile_SelectionChanged; var add = new Button { Content = "新建", Margin = new Thickness(8, 0, 0, 0) }; add.Click += AddPackProfile_Click; var rename = new Button { Content = "重命名", Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(6, 0, 0, 0) }; rename.Click += RenamePackProfile_Click; var delete = new Button { Content = "删除", Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)), Margin = new Thickness(6, 0, 0, 0) }; delete.Click += DeletePackProfile_Click; var saveProfile = new Button { Content = "保存配置", Margin = new Thickness(6, 0, 0, 0) }; saveProfile.Click += (_, _) => SavePackProfile(); profileTools.Children.Add(packProfileCombo); profileTools.Children.Add(add); profileTools.Children.Add(rename); profileTools.Children.Add(delete); profileTools.Children.Add(saveProfile);
-        var rangeTools = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) }; rangeTools.Children.Add(new TextBlock { Text = "适用版本 [最低, 最高)", ToolTip = "最低版本包含，最高版本不包含", Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) }); packRangeCombo = new ComboBox { Width = 260 }; packRangeCombo.SelectionChanged += PackRange_SelectionChanged; var addRange = new Button { Content = "添加范围", Margin = new Thickness(8, 0, 0, 0) }; addRange.Click += AddPackRange_Click; var deleteRange = new Button { Content = "删除范围", Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)), Margin = new Thickness(6, 0, 0, 0) }; deleteRange.Click += DeletePackRange_Click; rangeTools.Children.Add(packRangeCombo); rangeTools.Children.Add(addRange); rangeTools.Children.Add(deleteRange);
-        var batchTools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 9, 0, 0) }; var import = new Button { Content = "导入 options.txt", Padding = new Thickness(13, 7, 13, 7), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(0, 0, 8, 0) }; import.Click += ImportPackOptions_Click; var refresh = new Button { Content = "刷新资源包", Padding = new Thickness(13, 7, 13, 7), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(0, 0, 8, 0), ToolTip = "重新扫描资源包目录，并保留当前草稿的排序与启用状态" }; refresh.Click += (_, _) => RefreshPackLibrary(); var enable = new Button { Content = "全部启用 →", Padding = new Thickness(13, 7, 13, 7) }; enable.Click += (_, _) => { foreach (var p in packs) p.Enabled = true; RefreshPackColumns(); StatusText.Text = "资源包配置已修改（尚未保存）"; }; var disable = new Button { Content = "全部关闭", Padding = new Thickness(13, 7, 13, 7), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(8, 0, 0, 0) }; disable.Click += (_, _) => { foreach (var p in packs) p.Enabled = false; RefreshPackColumns(); StatusText.Text = "资源包配置已修改（尚未保存）"; }; batchTools.Children.Add(import); batchTools.Children.Add(refresh); batchTools.Children.Add(enable); batchTools.Children.Add(disable); profileBar.Children.Add(profileTools); profileBar.Children.Add(rangeTools); profileBar.Children.Add(batchTools); Grid.SetColumnSpan(profileBar, 2); PacksPage.Children.Add(profileBar); RefreshPackRangeSelector();
-        disabledPackList = CreatePackColumn("未应用的资源包", template, false, 0); enabledPackList = CreatePackColumn("已应用的资源包（上方优先）", template, true, 1);
+        var profileTools = new WrapPanel(); profileTools.Children.Add(new TextBlock { Text = "资源包配置", Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), FontSize = 15 }); packProfileCombo = new ComboBox { Width = 210, ItemsSource = settings.PackProfiles.Keys.Order().ToList(), SelectedItem = settings.ActivePackProfile }; packProfileCombo.SelectionChanged += PackProfile_SelectionChanged; var add = new Button { Content = "新建", Margin = new Thickness(8, 0, 0, 0) }; add.Click += AddPackProfile_Click; var rename = new Button { Content = "重命名", Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(6, 0, 0, 0) }; rename.Click += RenamePackProfile_Click; var delete = new Button { Content = "删除", Background = PreviewTheme.DangerFill, Margin = new Thickness(6, 0, 0, 0) }; delete.Click += DeletePackProfile_Click; var saveProfile = new Button { Content = "保存配置", Margin = new Thickness(6, 0, 0, 0) }; saveProfile.Click += (_, _) => SavePackProfile(); profileTools.Children.Add(packProfileCombo); profileTools.Children.Add(add); profileTools.Children.Add(rename); profileTools.Children.Add(delete); profileTools.Children.Add(saveProfile);
+        var rangeTools = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) }; rangeTools.Children.Add(new TextBlock { Text = "适用版本 [最低, 最高)", ToolTip = "最低版本包含，最高版本不包含", Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) }); packRangeCombo = new ComboBox { Width = 260 }; packRangeCombo.SelectionChanged += PackRange_SelectionChanged; var addRange = new Button { Content = "添加范围", Margin = new Thickness(8, 0, 0, 0) }; addRange.Click += AddPackRange_Click; var deleteRange = new Button { Content = "删除范围", Background = PreviewTheme.DangerFill, Margin = new Thickness(6, 0, 0, 0) }; deleteRange.Click += DeletePackRange_Click; rangeTools.Children.Add(packRangeCombo); rangeTools.Children.Add(addRange); rangeTools.Children.Add(deleteRange);
+        var batchTools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 9, 0, 0) }; var import = new Button { Content = "导入 options.txt", Padding = new Thickness(13, 7, 13, 7), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(0, 0, 8, 0) }; import.Click += ImportPackOptions_Click; var refresh = new Button { Content = "刷新资源包", Padding = new Thickness(13, 7, 13, 7), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(0, 0, 8, 0), ToolTip = "重新扫描固定库和实例目录，并保留当前草稿的排序与启用状态" }; refresh.Click += (_, _) => RefreshPackLibrary(); var enable = new Button { Content = "全部启用 →", Padding = new Thickness(13, 7, 13, 7) }; enable.Click += (_, _) => { foreach (var p in packs) p.Enabled = true; RefreshPackColumns(); StatusText.Text = "资源包配置已修改（尚未保存）"; }; var disable = new Button { Content = "全部关闭", Padding = new Thickness(13, 7, 13, 7), Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(8, 0, 0, 0) }; disable.Click += (_, _) => { foreach (var p in packs) p.Enabled = false; RefreshPackColumns(); StatusText.Text = "资源包配置已修改（尚未保存）"; }; batchTools.Children.Add(import); batchTools.Children.Add(refresh); batchTools.Children.Add(enable); batchTools.Children.Add(disable); profileBar.Children.Add(profileTools); profileBar.Children.Add(rangeTools); profileBar.Children.Add(batchTools); Grid.SetColumnSpan(profileBar, 3); PacksPage.Children.Add(profileBar); RefreshPackRangeSelector();
+        if (PreviewTheme.Enabled)
+        {
+            EnablePreviewItemRemoval<string>(packProfileCombo, DeletePackProfile);
+            EnablePreviewItemRemoval<PackVersionRange>(packRangeCombo, DeletePackRange, range => range.Id != "default");
+            profileTools.Children.Clear();
+            rangeTools.Children.Clear();
+            batchTools.Children.Clear();
+            profileBar.Children.Clear();
+            packProfileCombo.Width = 158;
+            packRangeCombo.Width = 170;
+            refresh.ClearValue(PaddingProperty);
+            enable.Content = "全部启用";
+            profileBar.Children.Add(PreviewToolbar(
+                PreviewLabeledField("方案", packProfileCombo), PreviewLabeledField("版本范围", packRangeCombo),
+                saveProfile, refresh, PreviewMore("资源包操作", add, rename, addRange, import, enable, disable)));
+        }
+        disabledPackList = CreatePackColumn("固定资源库", "固定库中没有待启用的资源包", template, false, 0);
+        instancePackList = CreatePackColumn("实例自带", "当前实例没有待启用的资源包", template, false, 1);
+        enabledPackList = CreatePackColumn("启用顺序（上方优先）", "双击或拖入资源包以启用", template, true, 2);
     }
-    private ListBox CreatePackColumn(string title, DataTemplate template, bool enabled, int column)
+    private ListBox CreatePackColumn(string title, string hint, DataTemplate template, bool enabled, int column)
     {
         var list = new ListBox { ItemTemplate = template, AllowDrop = true }; ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled); list.PreviewMouseLeftButtonDown += PackList_MouseDown; list.PreviewMouseWheel += PackList_MouseWheel; list.DragOver += PackList_DragOver; list.DragLeave += (_, _) => { if (packDragScrollList == list) StopPackDragAutoScroll(); }; list.Drop += PackList_Drop;
-        var panel = new DockPanel(); var header = new TextBlock { Text = title, FontSize = 18, Foreground = Brushes.White, Margin = new Thickness(4, 0, 0, 12) }; DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header); panel.Children.Add(list);
+        var panel = new DockPanel();
+        var header = new TextBlock { Text = title, FontSize = 17, Foreground = Brushes.White, Margin = new Thickness(4, 0, 0, 10) };
+        DockPanel.SetDock(header, Dock.Top);
+        panel.Children.Add(header);
+        var body = new Grid();
+        body.Children.Add(list);
+        var empty = new TextBlock
+        {
+            Text = hint, TextWrapping = TextWrapping.Wrap, IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8)
+        };
+        empty.SetResourceReference(TextBlock.ForegroundProperty, "MutedTextBrush");
+        var emptyStyle = new Style(typeof(TextBlock));
+        emptyStyle.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed));
+        var isEmpty = new DataTrigger { Binding = new Binding("HasItems") { Source = list }, Value = false };
+        isEmpty.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible));
+        emptyStyle.Triggers.Add(isEmpty);
+        empty.Style = emptyStyle;
+        body.Children.Add(empty);
+        panel.Children.Add(body);
         list.MouseDoubleClick += (_, _) => { if (list.SelectedItem is PackItem item) { if (!enabled) { packs.Remove(item); item.Enabled = true; packs.Insert(0, item); } else item.Enabled = false; RefreshPackColumns(); enabledPackList?.ScrollIntoView(item); StatusText.Text = "资源包配置已修改（尚未保存）"; } };
-        var border = new Border { Background = new SolidColorBrush(Color.FromArgb(190, 27, 27, 27)), BorderBrush = new SolidColorBrush(Color.FromArgb(55, 255, 255, 255)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18), Padding = new Thickness(14), Margin = column == 0 ? new Thickness(0, 0, 7, 14) : new Thickness(7, 0, 0, 14), Child = panel }; Grid.SetColumn(border, column); Grid.SetRow(border, 1); PacksPage.Children.Add(border); return list;
+        var border = new Border { Background = new SolidColorBrush(Color.FromArgb(190, 27, 27, 27)), BorderBrush = new SolidColorBrush(Color.FromArgb(55, 255, 255, 255)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18), Padding = new Thickness(14), Margin = new Thickness(0, 0, column < 2 ? 8 : 0, 14), Child = panel }; Grid.SetColumn(border, column); Grid.SetRow(border, 1); PacksPage.Children.Add(border); return list;
     }
     private void RefreshPackColumns()
     {
-        if (disabledPackList == null || enabledPackList == null) return;
-        SyncPackView(disabledPackView, packs.Where(p => !p.Enabled).ToList()); SyncPackView(enabledPackView, packs.Where(p => p.Enabled).ToList());
+        if (disabledPackList == null || instancePackList == null || enabledPackList == null) return;
+        SyncPackView(disabledPackView, packs.Where(p => !p.Enabled && !p.IsInstancePack).ToList());
+        SyncPackView(instancePackView, packs.Where(p => !p.Enabled && p.IsInstancePack).ToList());
+        SyncPackView(enabledPackView, packs.Where(p => p.Enabled).ToList());
         if (disabledPackList.ItemsSource != disabledPackView) disabledPackList.ItemsSource = disabledPackView;
+        if (instancePackList.ItemsSource != instancePackView) instancePackList.ItemsSource = instancePackView;
         if (enabledPackList.ItemsSource != enabledPackView) enabledPackList.ItemsSource = enabledPackView;
     }
 
@@ -555,7 +904,7 @@ public partial class MainWindow : Window
     private Dictionary<PackItem, double> CapturePackPositions()
     {
         var result = new Dictionary<PackItem, double>();
-        foreach (var list in new[] { disabledPackList, enabledPackList })
+        foreach (var list in new[] { disabledPackList, instancePackList, enabledPackList })
         {
             if (list == null) continue;
             foreach (var item in list.Items.OfType<PackItem>()) if (list.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem container) result[item] = container.PointToScreen(new Point()).Y;
@@ -565,7 +914,7 @@ public partial class MainWindow : Window
 
     private void AnimatePackPositions(IReadOnlyDictionary<PackItem, double> previous)
     {
-        foreach (var list in new[] { disabledPackList, enabledPackList })
+        foreach (var list in new[] { disabledPackList, instancePackList, enabledPackList })
         {
             if (list == null) continue;
             list.UpdateLayout();
@@ -581,7 +930,7 @@ public partial class MainWindow : Window
 
     private void PreviewPackPosition(ListBox destination, Point position)
     {
-        if (draggedPack == null) return;
+        if (draggedPack == null || !CanDropPack(destination, draggedPack)) return;
         PackItem? target = null; var after = false;
         foreach (var item in destination.Items.OfType<PackItem>())
         {
@@ -598,7 +947,7 @@ public partial class MainWindow : Window
         if (target != null && packs.Contains(target)) index = packs.IndexOf(target) + (after ? 1 : 0);
         else
         {
-            var sameColumn = packs.Where(p => p.Enabled == draggedPack.Enabled).ToList(); index = sameColumn.Count == 0 ? packs.Count : packs.IndexOf(sameColumn[^1]) + 1;
+            var sameColumn = destination.Items.OfType<PackItem>().Where(p => p != draggedPack).ToList(); index = sameColumn.Count == 0 ? packs.Count : packs.IndexOf(sameColumn[^1]) + 1;
         }
         packs.Insert(Math.Clamp(index, 0, packs.Count), draggedPack); RefreshPackColumns(); AnimatePackPositions(previous);
     }
@@ -634,7 +983,7 @@ public partial class MainWindow : Window
 
     private bool ScrollPackListAtScreenPoint(Point screenPoint, int delta)
     {
-        var list = IsScreenPointInside(disabledPackList, screenPoint) ? disabledPackList : IsScreenPointInside(enabledPackList, screenPoint) ? enabledPackList : null;
+        var list = new[] { disabledPackList, instancePackList, enabledPackList }.FirstOrDefault(candidate => IsScreenPointInside(candidate, screenPoint));
         if (list == null || FindVisualChild<ScrollViewer>(list) is not { } scroll) return false;
         scroll.ScrollToVerticalOffset(scroll.VerticalOffset - delta / 3.0); list.UpdateLayout();
         packDragPosition = list.PointFromScreen(screenPoint); PreviewPackPosition(list, packDragPosition);
@@ -648,9 +997,18 @@ public partial class MainWindow : Window
         return local.X >= 0 && local.Y >= 0 && local.X < element.ActualWidth && local.Y < element.ActualHeight;
     }
 
+    private bool CanDropPack(ListBox list, PackItem pack) =>
+        list == enabledPackList || list == (pack.IsInstancePack ? instancePackList : disabledPackList);
+
     private void PackList_DragOver(object sender, DragEventArgs e)
     {
-        if (sender is not ListBox list || !e.Data.GetDataPresent(typeof(PackItem))) { StopPackDragAutoScroll(); return; }
+        if (sender is not ListBox list || e.Data.GetData(typeof(PackItem)) is not PackItem pack || !CanDropPack(list, pack))
+        {
+            StopPackDragAutoScroll();
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
         var position = e.GetPosition(list); packDragPosition = position; UpdatePackDragPreview(list, position); PreviewPackPosition(list, position);
         e.Effects = DragDropEffects.Move; e.Handled = true;
         var y = position.Y;
@@ -716,30 +1074,31 @@ public partial class MainWindow : Window
     {
         var old = settings.ActiveKeyProfile; var name = PromptForProfileName("重命名键位配置", old); if (name == null || name == old || settings.KeyProfiles.ContainsKey(name)) return; var profile = settings.KeyProfiles[old]; settings.KeyProfiles.Remove(old); settings.KeyProfiles[name] = profile; settings.ActiveKeyProfile = name; RefreshKeyProfileSelector(); StatusText.Text = "键位配置名称尚未保存";
     }
-    private void DeleteKeyProfile_Click(object? sender, RoutedEventArgs e)
+    private void DeleteKeyProfile_Click(object? sender, RoutedEventArgs e) => DeleteKeyProfile(settings.ActiveKeyProfile);
+
+    private void DeleteKeyProfile(string name)
     {
+        if (!settings.KeyProfiles.ContainsKey(name)) return;
         if (settings.KeyProfiles.Count <= 1) { AppDialog.Show(this, "至少需要保留一套键位配置。", "无法删除", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        var name = settings.ActiveKeyProfile; if (AppDialog.Show(this, $"确定删除键位配置“{name}”吗？", "删除键位配置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        settings.KeyProfiles.Remove(name); settings.ActiveKeyProfile = settings.KeyProfiles.Keys.Order().First(); SettingsStore.Save(settings); RefreshKeyProfileSelector(); ApplyKeyProfileDraft(); StatusText.Text = $"已删除键位配置：{name}";
+        if (AppDialog.Show(this, $"确定删除键位配置“{name}”吗？", "删除键位配置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        var active = name.Equals(settings.ActiveKeyProfile, StringComparison.OrdinalIgnoreCase);
+        settings.KeyProfiles.Remove(name);
+        if (active) settings.ActiveKeyProfile = settings.KeyProfiles.Keys.Order().First();
+        SettingsStore.Save(settings);
+        RefreshKeyProfileSelector();
+        if (active) ApplyKeyProfileDraft();
+        StatusText.Text = $"已删除键位配置：{name}";
     }
     private void SaveKeyProfile_Click(object? sender, RoutedEventArgs e)
     {
-        var profile = new KeyProfile { ConflictExcluded = allKeys.Where(k => !k.CountsAsConflict).Select(k => k.OptionKey).ToHashSet(StringComparer.Ordinal) };
-        foreach (var group in allKeys.Where(k => k.Remember).GroupBy(k => k.ModId)) profile.ModBindings[group.Key] = group.ToDictionary(k => k.OptionKey, k => k.Value, StringComparer.Ordinal);
-        profile.SemanticBindings = allKeys.Where(k => k.Remember).Select(k => new KeyBindingSnapshot { ModId = k.ModId, OptionKey = k.OptionKey, FunctionEnglish = k.FunctionEnglish, FunctionChinese = k.FunctionChinese, Value = k.Value }).ToList();
+        settings.KeyProfiles.TryGetValue(settings.ActiveKeyProfile, out var savedProfile);
+        var profile = KeyProfileBindings.Merge(savedProfile, allKeys);
         settings.KeyProfiles[settings.ActiveKeyProfile] = profile; settings.ModKeyProfiles = profile.ModBindings.ToDictionary(x => x.Key, x => new Dictionary<string, string>(x.Value, StringComparer.Ordinal), StringComparer.OrdinalIgnoreCase); SettingsStore.Save(settings); if (keyProfileCombo != null) keyProfileCombo.ToolTip = null; StatusText.Text = $"已保存键位配置：{settings.ActiveKeyProfile}";
     }
 
     private static bool TryGetProfileBinding(KeyProfile? profile, KeyBindingItem target, out string value)
     {
-        value = ""; if (profile == null) return false;
-        if (profile.ModBindings.TryGetValue(target.ModId, out var exact) && exact.TryGetValue(target.OptionKey, out var exactValue)) { value = exactValue; return true; }
-        var targetEnglish = NormalizeBindingLabel(target.FunctionEnglish); var targetChinese = NormalizeBindingLabel(target.FunctionChinese);
-        var match = (profile.SemanticBindings ?? []).FirstOrDefault(saved =>
-            (saved.ModId.Equals(target.ModId, StringComparison.OrdinalIgnoreCase) || NormalizeBindingLabel(saved.ModId) == NormalizeBindingLabel(target.ModId))
-            && ((!string.IsNullOrWhiteSpace(targetEnglish) && NormalizeBindingLabel(saved.FunctionEnglish) == targetEnglish)
-                || (!string.IsNullOrWhiteSpace(targetChinese) && NormalizeBindingLabel(saved.FunctionChinese) == targetChinese)));
-        if (match == null) return false; value = match.Value; return true;
+        return KeyProfileBindings.TryGet(profile, target, out value);
     }
 
     private static string NormalizeBindingLabel(string? value) => Regex.Replace((value ?? "").ToLowerInvariant(), @"[^\p{L}\p{N}]", "");
@@ -750,21 +1109,13 @@ public partial class MainWindow : Window
         settings.ActivePackProfile = name; RefreshPackRangeSelector(true); ApplyPackRangeToLoadedLibrary(); StatusText.Text = $"已切换资源包配置：{name}";
     }
 
-    private bool IsPackProfileDirty()
-    {
-        if (!settings.PackProfiles.TryGetValue(settings.ActivePackProfile, out var profile)) return packs.Count > 0;
-        var range = EditingPackRange(profile); return !range.PackOrder.SequenceEqual(packs.Select(item => item.Name), StringComparer.OrdinalIgnoreCase)
-            || !range.EnabledPacks.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(packs.Where(item => item.Enabled).Select(item => item.Name));
-    }
+    private bool IsPackProfileDirty() => !loadedPackOrder.SequenceEqual(EnabledPackOrder(), StringComparer.OrdinalIgnoreCase);
 
     private bool IsKeyProfileDirty()
     {
         if (!settings.KeyProfiles.TryGetValue(settings.ActiveKeyProfile, out var profile)) return allKeys.Any(item => item.Remember || !item.CountsAsConflict);
-        var excluded = allKeys.Where(item => !item.CountsAsConflict).Select(item => item.OptionKey).ToHashSet(StringComparer.Ordinal);
-        if (!excluded.SetEquals(profile.ConflictExcluded ?? [])) return true;
-        var current = allKeys.Where(item => item.Remember).ToDictionary(item => item.ModId + "\0" + item.OptionKey, item => item.Value, StringComparer.Ordinal);
-        var saved = profile.ModBindings.SelectMany(mod => mod.Value.Select(item => new KeyValuePair<string, string>(mod.Key + "\0" + item.Key, item.Value))).ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
-        return current.Count != saved.Count || current.Any(item => !saved.TryGetValue(item.Key, out var value) || value != item.Value);
+        return allKeys.Any(item => item.CountsAsConflict == profile.ConflictExcluded.Contains(item.OptionKey)
+            || (TryGetProfileBinding(profile, item, out var value) ? !item.Remember || item.Value != value : item.Remember));
     }
     private void AddPackProfile_Click(object sender, RoutedEventArgs e)
     {
@@ -774,11 +1125,26 @@ public partial class MainWindow : Window
     {
         var old = settings.ActivePackProfile; var name = PromptForProfileName("重命名资源包配置", old); if (name == null || name == old) return; if (settings.PackProfiles.ContainsKey(name)) { AppDialog.Show(this, "已经存在同名配置。", "无法重命名"); return; } var profile = settings.PackProfiles[old]; settings.PackProfiles.Remove(old); settings.PackProfiles[name] = profile; settings.ActivePackProfile = name; RefreshProfileSelector();
     }
-    private void DeletePackProfile_Click(object sender, RoutedEventArgs e)
+    private void DeletePackProfile_Click(object sender, RoutedEventArgs e) => DeletePackProfile(settings.ActivePackProfile);
+
+    private void DeletePackProfile(string name)
     {
+        if (!settings.PackProfiles.ContainsKey(name)) return;
         if (settings.PackProfiles.Count <= 1) { AppDialog.Show(this, "至少需要保留一套资源包配置。", "无法删除", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        var name = settings.ActivePackProfile; if (AppDialog.Show(this, $"确定删除资源包配置“{name}”吗？", "删除资源包配置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        settings.PackProfiles.Remove(name); settings.ActivePackProfile = settings.PackProfiles.Keys.Order().First(); var profile = settings.PackProfiles[settings.ActivePackProfile]; settings.PackOrder = profile.PackOrder.ToList(); settings.EnabledPacks = profile.EnabledPacks.ToList(); SettingsStore.Save(settings); RefreshProfileSelector(); ReloadLibraries(); StatusText.Text = $"已删除资源包配置：{name}";
+        if (AppDialog.Show(this, $"确定删除资源包配置“{name}”吗？", "删除资源包配置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        var active = name.Equals(settings.ActivePackProfile, StringComparison.OrdinalIgnoreCase);
+        settings.PackProfiles.Remove(name);
+        if (active)
+        {
+            settings.ActivePackProfile = settings.PackProfiles.Keys.Order().First();
+            var profile = settings.PackProfiles[settings.ActivePackProfile];
+            settings.PackOrder = profile.PackOrder.ToList();
+            settings.EnabledPacks = profile.EnabledPacks.ToList();
+        }
+        SettingsStore.Save(settings);
+        RefreshProfileSelector();
+        if (active) ApplyPackRangeToLoadedLibrary();
+        StatusText.Text = $"已删除资源包配置：{name}";
     }
     private void RefreshProfileSelector() { if (packProfileCombo == null) return; switchingProfile = true; packProfileCombo.ItemsSource = settings.PackProfiles.Keys.Order().ToList(); packProfileCombo.SelectedItem = settings.ActivePackProfile; switchingProfile = false; RefreshPackRangeSelector(); }
 
@@ -796,11 +1162,41 @@ public partial class MainWindow : Window
     private void KeyFilterChanged(object sender, EventArgs e) { if (IsLoaded) RefreshKeyList(); }
     private void RefreshKeyList()
     {
-        if (KeyList == null) return; IEnumerable<KeyBindingItem> q = allKeys; if (!string.IsNullOrWhiteSpace(selectedPhysicalKey)) q = q.Where(k => GetPhysicalKey(k.Value).Equals(selectedPhysicalKey, StringComparison.OrdinalIgnoreCase)); if (!string.IsNullOrWhiteSpace(KeySearch.Text)) q = q.Where(k => (k.FunctionChinese + k.FunctionEnglish + k.OptionKey + k.ModDisplayName + k.ModId + k.KeyLabel).Contains(KeySearch.Text, StringComparison.OrdinalIgnoreCase)); if (ModFilter.SelectedItem is string mod && mod != "全部有键位的 Mod") q = q.Where(k => k.ModDisplayName == mod); if (ConflictOnly.IsChecked == true) { var c = allKeys.Where(k => k.CountsAsConflict && !k.Value.EndsWith("unknown")).GroupBy(k => k.Value).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(); q = q.Where(k => k.CountsAsConflict && c.Contains(k.Value)); } KeyList.ItemsSource = q.ToList();
+        if (KeyList == null) return;
+        var previouslySelected = SelectedKey;
+        IEnumerable<KeyBindingItem> visible = allKeys;
+        if (!string.IsNullOrWhiteSpace(selectedPhysicalKey))
+            visible = visible.Where(key => GetPhysicalKey(key.Value).Equals(selectedPhysicalKey, StringComparison.OrdinalIgnoreCase));
+        var search = KeySearch.Text;
+        if (!string.IsNullOrWhiteSpace(search))
+            visible = visible.Where(key => (key.FunctionChinese + key.FunctionEnglish + key.OptionKey + key.ModDisplayName + key.ModId + key.KeyLabel)
+                .Contains(search, StringComparison.OrdinalIgnoreCase));
+        if (ModFilter.SelectedItem is string mod && mod != "全部有键位的 Mod")
+            visible = visible.Where(key => key.ModDisplayName == mod);
+        if (ConflictOnly.IsChecked == true)
+        {
+            var conflicts = ConflictingKeyValues();
+            visible = visible.Where(key => key.CountsAsConflict && conflicts.Contains(MinecraftKeyCodes.ForDisplay(key.Value)));
+        }
+        var filtered = visible.ToList();
+        KeyList.ItemsSource = filtered;
+        if (previouslySelected != null && filtered.Contains(previouslySelected)) KeyList.SelectedItem = previouslySelected;
     }
+    private HashSet<string> ConflictingKeyValues() => allKeys.Where(key => key.CountsAsConflict)
+        .Select(key => MinecraftKeyCodes.ForDisplay(key.Value))
+        .Where(value => value != "key.keyboard.unknown")
+        .GroupBy(value => value, StringComparer.OrdinalIgnoreCase)
+        .Where(group => group.Count() > 1)
+        .Select(group => group.Key)
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     private void BuildKeyboard()
     {
-        KeyboardPanel.Children.Clear(); var active = allKeys.Where(k => !k.Value.Contains("unknown", StringComparison.OrdinalIgnoreCase)).ToList(); var counts = active.GroupBy(k => GetPhysicalKey(k.Value)).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase); var conflictKeys = active.Where(k => k.CountsAsConflict).GroupBy(k => k.Value, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => GetPhysicalKey(g.First().Value)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        KeyboardPanel.Children.Clear();
+        var counts = allKeys.Where(key => MinecraftKeyCodes.ForDisplay(key.Value) != "key.keyboard.unknown")
+            .GroupBy(key => GetPhysicalKey(key.Value), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+        var conflictKeys = ConflictingKeyValues().Select(GetPhysicalKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var selectedLayout = LayoutCombo.SelectedItem as string ?? "108 键全尺寸"; if (!KeyboardLayouts.TryGetValue(selectedLayout, out var layout)) layout = KeyboardLayouts["108 键全尺寸"];
         const double pitchX = 54, pitchY = 52;
         var canvas = new Canvas { Width = layout.Width * pitchX, Height = layout.Height * pitchY, ClipToBounds = false };
@@ -866,43 +1262,92 @@ public partial class MainWindow : Window
     private void FitKeyboard() { if (KeyboardPanel != null) KeyboardPanel.LayoutTransform = Transform.Identity; }
     private static string GetPhysicalKey(string value)
     {
-        var main = value.Split(':', 2)[0];
-        if (main.StartsWith("key.mouse.", StringComparison.OrdinalIgnoreCase)) return "鼠标 " + main[10..].ToUpperInvariant();
-        var key = main.StartsWith("key.keyboard.", StringComparison.OrdinalIgnoreCase) ? main[13..].ToLowerInvariant() : main.ToLowerInvariant();
-        if (key.StartsWith("keypad.")) return "NUM" + key[7..] switch { "decimal" => ".", "add" => "+", "subtract" => "-", "multiply" => "*", "divide" => "/", "enter" => "ENTER", "equal" => "=", var name => name.ToUpperInvariant() };
-        return key switch
-        {
-            "grave.accent" or "grave" => "`", "apostrophe" or "quote" => "'", "semicolon" => ";", "left.bracket" => "[", "right.bracket" => "]", "backslash" => "\\",
-            "comma" => ",", "period" => ".", "slash" => "/", "minus" => "-", "equal" => "=", "left.shift" => "LSHIFT", "right.shift" => "RSHIFT",
-            "left.control" => "LCTRL", "right.control" => "RCTRL", "left.alt" => "LALT", "right.alt" => "RALT", "left.super" => "LWIN", "right.super" => "RWIN",
-            "return" => "ENTER", "escape" => "ESC", "delete" => "DEL", "insert" => "INS", "caps.lock" => "CAPS", "num.lock" => "NUMLOCK",
-            "page.up" => "PGUP", "page.down" => "PGDN", "print.screen" => "PRTSC", "scroll.lock" => "SCRLK", var name => name.ToUpperInvariant()
-        };
+        return MinecraftKeyCodes.PhysicalKey(value);
     }
     private static string GetPhysicalKeyLabel(string key) => key.StartsWith("NUM", StringComparison.Ordinal) && key != "NUMLOCK" ? key[3..] : key;
     private void KeyboardKey_Click(object sender, RoutedEventArgs e) => SelectPhysicalKey((string)((Button)sender).Tag);
     private void SelectPhysicalKey(string key) { selectedPhysicalKey = selectedPhysicalKey?.Equals(key, StringComparison.OrdinalIgnoreCase) == true ? null : key; KeyList.SelectedItem = null; RefreshKeyList(); var matches = string.IsNullOrWhiteSpace(selectedPhysicalKey) ? [] : allKeys.Where(k => GetPhysicalKey(k.Value).Equals(selectedPhysicalKey, StringComparison.OrdinalIgnoreCase)).ToList(); SelectedKeyName.Text = selectedPhysicalKey == null ? "未选择键帽：左侧显示全部键位功能" : $"{GetPhysicalKeyLabel(selectedPhysicalKey)}：左侧显示 {matches.Count} 个占用功能"; SelectedKeyMod.Text = selectedPhysicalKey == null ? "" : "请在左侧选择具体功能进行编辑；再次点击该键帽可取消筛选。"; BuildKeyboard(); }
     private void LayoutCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (!IsLoaded || LayoutCombo.SelectedItem is not string layout) return; settings.KeyboardLayout = layout; SettingsStore.Save(settings); BuildKeyboard(); }
     private KeyBindingItem? SelectedKey => KeyList.SelectedItem as KeyBindingItem;
-    private void KeyList_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (SelectedKey is not { } k) return; SelectedKeyName.Text = k.FunctionDisplay; SelectedKeyMod.Text = k.ModDisplayName + (k.IsLibrary ? "  ·  前置/依赖库" : ""); RememberKey.IsChecked = k.Remember; syncingConflictCheck = true; if (countConflictCheck != null) countConflictCheck.IsChecked = k.CountsAsConflict; syncingConflictCheck = false; CaptureButton.Content = $"当前：{k.KeyLabel}（点击重新绑定）"; }
-    private void CaptureButton_Click(object sender, RoutedEventArgs e) { if (SelectedKey == null) return; capturing = true; CaptureButton.Content = "请按主键，支持 Ctrl / Shift / Alt + 主键"; CaptureButton.Focus(); Keyboard.Focus(CaptureButton); }
-    private void CaptureButton_KeyDown(object sender, KeyEventArgs e) { if (!capturing || SelectedKey == null) return; e.Handled = true; var key = e.Key == Key.System ? e.SystemKey : e.Key; if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift or Key.LeftAlt or Key.RightAlt) { CaptureButton.Content = $"已按下 {key}，请继续按主键"; return; } var minecraftKey = ToMinecraftKey(key); var modifier = (Keyboard.Modifiers & ModifierKeys.Control) != 0 ? ":CONTROL" : (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? ":SHIFT" : (Keyboard.Modifiers & ModifierKeys.Alt) != 0 ? ":ALT" : ""; SelectedKey.Value = "key.keyboard." + minecraftKey + modifier; capturing = false; CaptureButton.Content = $"当前：{SelectedKey.KeyLabel}（点击重新绑定）"; BuildKeyboard(); RefreshKeyList(); }
-    private static string ToMinecraftKey(Key key) => key switch { Key.Oem1 => "semicolon", Key.Oem2 => "slash", Key.Oem3 => "grave.accent", Key.Oem4 => "left.bracket", Key.Oem5 => "backslash", Key.Oem6 => "right.bracket", Key.Oem7 => "apostrophe", Key.OemComma => "comma", Key.OemPeriod => "period", Key.OemMinus => "minus", Key.OemPlus => "equal", Key.Return => "enter", Key.Back => "backspace", Key.Space => "space", Key.LeftShift => "left.shift", Key.RightShift => "right.shift", Key.LeftCtrl => "left.control", Key.RightCtrl => "right.control", Key.LeftAlt => "left.alt", Key.RightAlt => "right.alt", >= Key.D0 and <= Key.D9 => ((int)key - (int)Key.D0).ToString(), >= Key.NumPad0 and <= Key.NumPad9 => "keypad." + ((int)key - (int)Key.NumPad0), _ => key.ToString().ToLowerInvariant() };
-    private void ClearKey_Click(object sender, RoutedEventArgs e) { if (SelectedKey == null) return; SelectedKey.Value = "key.keyboard.unknown"; BuildKeyboard(); RefreshKeyList(); }
+    private void KeyList_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (SelectedKey is not { } k) { CancelKeyCapture(); return; } SelectedKeyName.Text = k.FunctionDisplay; SelectedKeyMod.Text = k.ModDisplayName + (k.IsLibrary ? "  ·  前置/依赖库" : ""); RememberKey.IsChecked = k.Remember; syncingConflictCheck = true; if (countConflictCheck != null) countConflictCheck.IsChecked = k.CountsAsConflict; syncingConflictCheck = false; CaptureButton.Content = $"当前：{k.KeyLabel}（点击重新绑定）"; }
+    private void CaptureButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedKey == null) return;
+        capturing = true; pendingBindingModifier = null;
+        mouseBindingCapture = (CaptureButton, BindKeyWithModifiers);
+        CaptureButton.PreviewKeyUp -= CaptureButton_KeyUp; CaptureButton.PreviewKeyUp += CaptureButton_KeyUp;
+        CaptureButton.Content = "请按键盘或鼠标键，普通鼠标键请在此按钮上按下"; CaptureButton.Focus(); Keyboard.Focus(CaptureButton);
+    }
+    private void CaptureButton_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (!capturing || SelectedKey == null) return;
+        e.Handled = true; var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (MinecraftKeyCodes.IsModifier(key)) { pendingBindingModifier = key; CaptureButton.Content = $"已按下 {key}，可继续按主键或松开绑定此键"; return; }
+        pendingBindingModifier = null;
+        var minecraftKey = CapturedMinecraftKey(key);
+        if (minecraftKey == null) { CaptureButton.Content = "此按键不受 Minecraft 支持，请重新按键"; return; }
+        BindKeyWithModifiers(minecraftKey);
+    }
+    private void BindKeyWithModifiers(string minecraftKey)
+    {
+        pendingBindingModifier = null;
+        var modifiers = Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift | ModifierKeys.Alt);
+        if (modifiers != ModifierKeys.None && modifiers is not (ModifierKeys.Control or ModifierKeys.Shift or ModifierKeys.Alt))
+        { CaptureButton.Content = "此格式仅支持一个 Ctrl / Shift / Alt 修饰键，请重新按键"; return; }
+        var modifier = modifiers switch { ModifierKeys.Control => ":CONTROL", ModifierKeys.Shift => ":SHIFT", ModifierKeys.Alt => ":ALT", _ => "" };
+        CompleteKeyCapture(minecraftKey + modifier);
+    }
+    private void CaptureButton_KeyUp(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        // Windows may deliver PrintScreen only on release.
+        if (capturing && key == Key.PrintScreen) { CaptureButton_KeyDown(sender, e); return; }
+        if (!capturing || pendingBindingModifier != key || SelectedKey == null) return;
+        e.Handled = true; var value = CapturedMinecraftKey(key);
+        if (value != null) CompleteKeyCapture(value);
+    }
+    private void CompleteKeyCapture(string value)
+    {
+        CancelKeyCapture();
+        if (SelectedKey == null) return;
+        SelectedKey.Value = value;
+        CaptureButton.Content = $"当前：{SelectedKey.KeyLabel}（点击重新绑定）";
+        BuildKeyboard(); RefreshKeyList(); RefreshSummary();
+    }
+    private void CancelKeyCapture()
+    {
+        if (ReferenceEquals(mouseBindingCapture?.Owner, CaptureButton)) mouseBindingCapture = null;
+        capturing = false;
+        pendingBindingModifier = null;
+        CaptureButton.Content = SelectedKey is { } key ? $"当前：{key.KeyLabel}（点击重新绑定）" : "点击后按下新按键";
+    }
+    private void ClearKey_Click(object sender, RoutedEventArgs e) => CompleteKeyCapture("key.keyboard.unknown");
     private void RememberKey_Changed(object sender, RoutedEventArgs e) { if (SelectedKey == null) return; SelectedKey.Remember = RememberKey.IsChecked == true; StatusText.Text = "键位配置已修改（尚未保存）"; }
     private void ConflictParticipation_Changed(object sender, RoutedEventArgs e) { if (syncingConflictCheck || SelectedKey == null) return; SelectedKey.CountsAsConflict = countConflictCheck?.IsChecked == true; StatusText.Text = "冲突检测设置已修改（尚未保存）"; BuildKeyboard(); RefreshKeyList(); RefreshSummary(); }
 
-    private void Apply_Click(object sender, RoutedEventArgs e)
+    private async void Apply_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(instance)) { ShowToast("无法覆盖", "请先选择实例。", false, 4200); return; }
+        if (isApplying) return;
+        isApplying = true;
+        ApplyInstanceButton.IsEnabled = false;
+        var originalButtonContent = ApplyInstanceButton.Content;
+        ApplyInstanceButton.Content = "正在应用…";
         try
         {
-            EnsureMinecraftClientClosedBeforeApplying();
-            var applied = activePageIndex switch
+            if (activePageIndex == 3 && !MinecraftConfig.HasInitializedClientOptions(MinecraftConfig.ReadOptions(instance)))
             {
-                1 => ApplyResourcePacksOnly(),
-                2 => ApplyShadersOnly(),
-                3 => ApplyKeysOnly(),
+                await InitializeAndApplyKeysAsync(instance);
+                return;
+            }
+            EnsureMinecraftClientClosedBeforeApplying();
+            var page = activePageIndex;
+            var targetInstance = instance;
+            var applied = page switch
+            {
+                1 => await ApplyResourcePacksOnlyAsync(targetInstance),
+                2 => await ApplyShadersOnlyAsync(targetInstance),
+                3 => await ApplyKeysOnlyAsync(targetInstance),
                 _ => ""
             };
             if (applied.Length == 0) return;
@@ -911,8 +1356,15 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            AppLog.Error("应用配置失败", ex);
             StatusText.Text = "覆盖失败";
             ShowToast("覆盖失败", ex.Message, false, 5200);
+        }
+        finally
+        {
+            isApplying = false;
+            ApplyInstanceButton.Content = originalButtonContent;
+            ApplyInstanceButton.IsEnabled = true;
         }
     }
     private void EnsureMinecraftClientClosedBeforeApplying()
@@ -939,35 +1391,113 @@ public partial class MainWindow : Window
         return windowTitle.Contains("Minecraft", StringComparison.OrdinalIgnoreCase)
             && !windowTitle.Contains("server", StringComparison.OrdinalIgnoreCase);
     }
-    private string ApplyResourcePacksOnly() { MinecraftConfig.MirrorLibrary(settings.PackLibrary, Path.Combine(instance, "resourcepacks")); var profile = settings.PackProfiles[settings.ActivePackProfile]; var range = ResolvePackRange(profile); var resolved = packs.Select(item => new PackItem { Name = item.Name, FullPath = item.FullPath, Enabled = range.EnabledPacks.Contains(item.Name, StringComparer.OrdinalIgnoreCase) }).OrderBy(item => { var index = range.PackOrder.FindIndex(name => name.Equals(item.Name, StringComparison.OrdinalIgnoreCase)); return index < 0 ? int.MaxValue : index; }).ToList(); MinecraftConfig.PatchOptions(instance, new Dictionary<string, string>(StringComparer.Ordinal) { ["resourcePacks"] = MinecraftConfig.ResourcePackValue(instance, resolved) }); return $"资源包（{range.Name}）"; }
-    private string ApplyShadersOnly()
+    private async Task<string> ApplyResourcePacksOnlyAsync(string targetInstance)
     {
-        if (string.IsNullOrWhiteSpace(draftSelectedShader)) throw new InvalidOperationException("当前没有选择要应用的光影包。");
-        var shaderMod = DetectInstalledShaderMod();
-        MinecraftConfig.MirrorLibrary(settings.ShaderLibrary, Path.Combine(instance, "shaderpacks"));
-        var targetShader = Path.Combine(instance, "shaderpacks", draftSelectedShader);
-        if (!File.Exists(targetShader) && !Directory.Exists(targetShader)) throw new FileNotFoundException("光影包未能复制到当前实例。", draftSelectedShader);
-        ApplyShaderSelection(shaderMod);
-        var configFile = Path.Combine(instance, "config", shaderMod + ".properties");
-        var appliedShader = MinecraftConfig.ReadJavaProperty(configFile, "shaderPack");
-        if (!string.Equals(appliedShader, draftSelectedShader, StringComparison.Ordinal)) throw new IOException($"{ShaderModDisplayName(shaderMod)} 设置写入后校验失败。");
+        var profile = settings.PackProfiles[settings.ActivePackProfile];
+        var range = ResolvePackRange(profile);
+        var editingTargetRange = range.Id == EditingPackRange(profile).Id;
+        var snapshot = packs.Select(item => new PackItem
+        {
+            Name = item.Name, FullPath = item.FullPath, Enabled = item.Enabled,
+            IsInstancePack = item.IsInstancePack, InstanceFileName = item.InstanceFileName
+        }).ToList();
+        StatusText.Text = "正在检查资源包链接…";
+        var (resolved, links, targets) = await Task.Run(() =>
+        {
+            var desired = editingTargetRange ? snapshot : ResolvePackDraft(snapshot, range, targetInstance);
+            return ResourcePackSources.Plan(targetInstance, desired.Where(item => item.Enabled));
+        });
+        if (targets.Count > 0)
+        {
+            var message = $"Minecraft 要求允许资源包链接的目标路径。是否将以下 {targets.Count} 个目标加入当前实例的 allowed_symlinks.txt？\n\n"
+                + string.Join("\n", targets.Select(target => "• " + target));
+            if (AppDialog.Show(this, message, "允许 Minecraft 读取资源包链接", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            {
+                StatusText.Text = "已取消应用资源包";
+                return "";
+            }
+        }
+        StatusText.Text = "正在应用资源包链接和排序…";
+        await Task.Run(() =>
+        {
+            EnsureMinecraftClientClosedBeforeApplying();
+            var changes = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["resourcePacks"] = MinecraftConfig.ResourcePackValue(targetInstance, resolved)
+            };
+            MinecraftConfig.ApplyResourcePackLinks(targetInstance, links, targets, changes);
+        });
+        return $"资源包（{range.Name}）";
+    }
+
+    private async Task MirrorLibraryEntriesInBackgroundAsync(string source, string destination, IEnumerable<string> names, string kind)
+    {
+        var selectedNames = names.ToList();
+        var progress = new Progress<MinecraftConfig.LibraryMirrorProgress>(value =>
+        {
+            if (isApplying) StatusText.Text = $"正在复制{kind}：已检查 {value.EntriesVisited:N0} 项，复制 {value.FilesCopied:N0} 个文件…";
+        });
+        StatusText.Text = $"正在准备复制{selectedNames.Count:N0} 个{kind}…";
+        await Task.Run(() => MinecraftConfig.MirrorLibraryEntries(source, destination, selectedNames, progress));
+    }
+
+    private async Task<string> ApplyShadersOnlyAsync(string targetInstance)
+    {
+        var shader = draftSelectedShader;
+        if (string.IsNullOrWhiteSpace(shader)) throw new InvalidOperationException("当前没有选择要应用的光影包。");
+        var loader = DetectInstanceEnvironment().Loader;
+        var shaderMod = await Task.Run(() => DetectInstalledShaderMod(targetInstance, loader));
+        var shaderDirectory = Path.Combine(targetInstance, "shaderpacks");
+        await MirrorLibraryEntriesInBackgroundAsync(settings.ShaderLibrary, shaderDirectory, [shader], "光影包");
+        return await Task.Run(() => ApplyShaderSelectionAndVerify(targetInstance, shaderDirectory, shader, shaderMod));
+    }
+
+    private string ApplyShaderSelectionAndVerify(string targetInstance, string shaderDirectory, string shader, string shaderMod)
+    {
+        var targetShader = Path.Combine(shaderDirectory, shader);
+        if (!File.Exists(targetShader) && !Directory.Exists(targetShader)) throw new FileNotFoundException("光影包未能复制到当前实例。", shader);
+        EnsureMinecraftClientClosedBeforeApplying();
+        MinecraftConfig.PatchJavaProperties(Path.Combine(targetInstance, "config", shaderMod + ".properties"),
+            new Dictionary<string, string> { ["shaderPack"] = shader, ["enableShaders"] = "true" }, true);
         return "光影";
     }
-    private string ApplyKeysOnly()
+
+    private Task<string> ApplyKeysOnlyAsync(string targetInstance)
     {
-        var changes = allKeys.ToDictionary(k => k.OptionKey, k => k.Value, StringComparer.Ordinal);
-        if (changes.Count == 0 && settings.KeyProfiles.TryGetValue(settings.ActiveKeyProfile, out var profile))
-            foreach (var binding in profile.ModBindings.SelectMany(pair => pair.Value)) changes[binding.Key] = binding.Value;
-        if (changes.Count == 0) throw new InvalidOperationException("当前没有可写入的键位配置。");
-        MinecraftConfig.PatchOptions(instance, changes); return "键位";
+        var options = MinecraftConfig.ReadOptions(targetInstance);
+        if (!MinecraftConfig.HasInitializedClientOptions(options))
+            throw new InvalidOperationException("请先启动该实例，进入主菜单后正常退出。退出后直接在这里点应用即可。");
+        var draft = allKeys.Where(key => key.Remember || key.Value != key.OriginalValue).ToDictionary(key => key.OptionKey, StringComparer.Ordinal);
+        if (!allKeys.Select(key => key.OptionKey).ToHashSet(StringComparer.Ordinal)
+                .SetEquals(options.Keys.Where(key => key.StartsWith("key_", StringComparison.Ordinal))))
+        {
+            LoadKeyBindings(options, targetInstance, false);
+            foreach (var key in allKeys)
+                if (draft.TryGetValue(key.OptionKey, out var old))
+                {
+                    key.Value = old.Value;
+                    key.Remember = old.Remember;
+                    key.CountsAsConflict = old.CountsAsConflict;
+                }
+            RefreshKeyList();
+            BuildKeyboard();
+            RefreshSummary();
+        }
+        var changes = allKeys.Where(key => key.Remember || key.Value != key.OriginalValue)
+            .ToDictionary(key => key.OptionKey, key => key.Value, StringComparer.Ordinal);
+        return Task.Run(() =>
+        {
+            EnsureMinecraftClientClosedBeforeApplying();
+            MinecraftConfig.PatchInitializedKeyBindings(targetInstance, changes);
+            return "键位";
+        });
     }
-    private string DetectInstalledShaderMod()
+    private static string DetectInstalledShaderMod(string targetInstance, string loader)
     {
-        var ids = MinecraftConfig.DetectModIds(instance);
+        var ids = MinecraftConfig.DetectModIds(targetInstance);
         var hasIris = ids.Contains("iris");
         var hasOculus = ids.Contains("oculus");
         if (hasIris && hasOculus) throw new InvalidOperationException("当前实例同时检测到 Iris 与 Oculus，两者不应同时安装，请先移除其中一个。");
-        var loader = DetectInstanceEnvironment().Loader;
         if (loader == "未识别") throw new InvalidOperationException("无法识别当前实例的 Mod 加载器。为避免写错光影配置，本次未覆盖。");
         if (hasIris)
         {
@@ -982,14 +1512,7 @@ public partial class MainWindow : Window
         var expected = loader.Equals("Forge", StringComparison.OrdinalIgnoreCase) ? "Oculus" : loader.Equals("NeoForge", StringComparison.OrdinalIgnoreCase) ? "Iris 或 Oculus" : "Iris";
         throw new InvalidOperationException($"当前 {loader} 实例未检测到 {expected}，无法应用光影设置。");
     }
-    private static string ShaderModDisplayName(string shaderMod) => shaderMod.Equals("oculus", StringComparison.OrdinalIgnoreCase) ? "Oculus" : "Iris";
-    private void ApplyShaderSelection(string shaderMod)
-    {
-        var config = Path.Combine(instance, "config", shaderMod + ".properties");
-        MinecraftConfig.PatchJavaProperty(config, "shaderPack", draftSelectedShader, true);
-        MinecraftConfig.PatchJavaProperty(config, "enableShaders", "true", true);
-    }
-    private void RefreshSummary() { PackCount.Text = packs.Count.ToString(); ModCount.Text = allKeys.Select(k => k.ModId).Distinct().Count().ToString(); var conflicts = allKeys.Where(k => k.CountsAsConflict && !k.Value.EndsWith("unknown")).GroupBy(k => k.Value).Count(g => g.Count() > 1); KeyCount.Text = $"{allKeys.Count} / {conflicts}"; LibrarySummary.Text = $"资源包：{(settings.PackLibrary.Length == 0 ? "未设置" : settings.PackLibrary)}\n光影包：{(settings.ShaderLibrary.Length == 0 ? "未设置" : settings.ShaderLibrary)}"; }
+    private void RefreshSummary() { PackCount.Text = packs.Count.ToString(); ModCount.Text = allKeys.Select(k => k.ModId).Distinct().Count().ToString(); var conflicts = ConflictingKeyValues().Count; KeyCount.Text = $"{allKeys.Count} / {conflicts}"; LibrarySummary.Text = $"资源包：{(settings.PackLibrary.Length == 0 ? "未设置" : settings.PackLibrary)}\n光影包：{(settings.ShaderLibrary.Length == 0 ? "未设置" : settings.ShaderLibrary)}"; }
 
     private static Dictionary<string, KeyboardLayoutSpec> CreateKeyboardLayouts()
     {

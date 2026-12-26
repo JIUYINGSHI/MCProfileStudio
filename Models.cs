@@ -11,6 +11,10 @@ public class PackItem : INotifyPropertyChanged
     private BitmapSource? _previewImage;
     public string Name { get; set; } = "";
     public string FullPath { get; set; } = "";
+    internal bool IsInstancePack { get; set; }
+    internal string? InstanceFileName { get; set; }
+    internal string ProfileId => IsInstancePack ? "instance:" + Name : Name;
+    public string SourceLabel => IsInstancePack ? "实例自带" : "固定库";
     public string PreviewPath { get => _previewPath; set { _previewPath = value; OnChanged(); } }
     public BitmapSource? PreviewImage { get => _previewImage; set { _previewImage = value; OnChanged(); } }
     public BitmapSource? BannerImage { get; set; }
@@ -43,10 +47,10 @@ public class KeyBindingItem : INotifyPropertyChanged
         _ => string.IsNullOrWhiteSpace(FunctionChinese) || FunctionChinese == FunctionEnglish ? FunctionEnglish : $"{FunctionChinese}  ·  {FunctionEnglish}"
     };
     public string OriginalValue { get; set; } = "";
-    public string Value { get => _value; set { _value = value; OnChanged(); OnChanged(nameof(KeyLabel)); } }
+    public string Value { get => _value; set { _value = MinecraftKeyCodes.Normalize(value); OnChanged(); OnChanged(nameof(KeyLabel)); } }
     public bool Remember { get => _remember; set { _remember = value; OnChanged(); } }
     public bool CountsAsConflict { get => _countsAsConflict; set { _countsAsConflict = value; OnChanged(); } }
-    public string KeyLabel => Value.Replace("key.keyboard.", "").Replace("key.mouse.", "鼠标 ").Replace(".", " ").ToUpperInvariant();
+    public string KeyLabel => MinecraftKeyCodes.ForDisplay(Value).Replace("key.keyboard.", "").Replace("key.mouse.", "鼠标 ").Replace(".", " ").ToUpperInvariant();
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnChanged([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
 }

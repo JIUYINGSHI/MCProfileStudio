@@ -70,12 +70,12 @@ public partial class MainWindow
         form.Children.Add(new TextBlock { Text = "密码", Foreground = new SolidColorBrush(Color.FromRgb(186, 199, 216)), Margin = new Thickness(0, 8, 0, 5) });
         var password = new PasswordBox { Password = SecretProtector.Unprotect(settings.WebDavPasswordProtected), ToolTip = "仅使用 Windows 当前用户加密后保存在本机" }; form.Children.Add(password);
         var remotePath = AddText("远程目录", string.IsNullOrWhiteSpace(settings.WebDavRemotePath) ? "MCProfileStudio" : settings.WebDavRemotePath, "相对于服务器地址的目录，会自动创建");
-        var includeLibraries = new CheckBox { Content = "同时备份资源包与光影包文件", IsChecked = settings.IncludeLibrariesInCloudBackup, Margin = new Thickness(0, 14, 0, 0), ToolTip = "会显著增大备份体积；恢复时合并到备份记录的固定库目录，不删除本地已有文件" }; form.Children.Add(includeLibraries);
+        var includeLibraries = new CheckBox { Content = "同时备份资源包与光影包文件", IsChecked = settings.IncludeLibrariesInCloudBackup, Margin = new Thickness(0, 14, 0, 0), ToolTip = "会增大备份体积。恢复时由你选择本机固定库，同名文件会被覆盖。" }; form.Children.Add(includeLibraries);
         var status = new TextBlock { Text = "使用 HTTPS 可避免 Basic 登录凭据在传输过程中暴露。", Foreground = new SolidColorBrush(Color.FromRgb(49, 183, 255)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 0) }; form.Children.Add(status); root.Children.Add(form);
         var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
         var test = new Button { Content = "测试连接", Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)), Margin = new Thickness(0, 0, 8, 0) };
         var upload = new Button { Content = "上传备份", Margin = new Thickness(0, 0, 8, 0) };
-        var restore = new Button { Content = "恢复备份", Background = new SolidColorBrush(Color.FromRgb(112, 48, 56)), Margin = new Thickness(0, 0, 8, 0) };
+        var restore = new Button { Content = "恢复备份", Background = PreviewTheme.DangerFill, Margin = new Thickness(0, 0, 8, 0) };
         var save = new Button { Content = "保存设置", Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)) };
         actions.Children.Add(test); actions.Children.Add(upload); actions.Children.Add(restore); actions.Children.Add(save); Grid.SetRow(actions, 1); root.Children.Add(actions);
         WebDavOptions Current() => new(url.Text.Trim(), username.Text.Trim(), password.Password, remotePath.Text.Trim());
@@ -83,34 +83,49 @@ public partial class MainWindow
         {
             var value = Current(); settings.WebDavUrl = value.Url; settings.WebDavUsername = value.Username; settings.WebDavPasswordProtected = SecretProtector.Protect(value.Password); settings.WebDavRemotePath = value.RemotePath; settings.IncludeLibrariesInCloudBackup = includeLibraries.IsChecked == true; SettingsStore.Save(settings);
         }
-        async Task RunAsync(Button button, string busy, Func<Task> operation)
+        var working = false;
+        dialog.Closing += (_, args) => { if (working) args.Cancel = true; };
+        async Task RunAsync(string busy, Func<Task> operation)
         {
+            working = true;
             var buttons = new[] { test, upload, restore, save }; foreach (var item in buttons) item.IsEnabled = false; status.Text = busy;
             try { await operation(); }
             catch (Exception ex) { AppLog.Error(busy + "失败", ex); status.Text = ex.Message; AppDialog.Show(dialog, ex.Message, "WebDAV 操作失败", MessageBoxButton.OK, MessageBoxImage.Error); }
-            finally { foreach (var item in buttons) item.IsEnabled = true; }
+            finally { working = false; foreach (var item in buttons) item.IsEnabled = true; }
         }
-        test.Click += async (_, _) => await RunAsync(test, "正在测试连接…", async () => { await CloudBackupService.TestAsync(Current(), CancellationToken.None); status.Text = "连接成功，服务器支持 WebDAV。"; });
-        upload.Click += async (_, _) => await RunAsync(upload, "正在创建并上传备份…", async () => { SaveLocal(); await CloudBackupService.UploadAsync(Current(), settings, CancellationToken.None); settings.LastWebDavBackup = DateTimeOffset.Now; SettingsStore.Save(settings); RefreshCloudBackupSummary(); status.Text = "上传完成，云端备份已更新。"; AppLog.Info("WebDAV 备份上传完成"); });
+        test.Click += async (_, _) => await RunAsync("正在测试连接…", async () => { await CloudBackupService.TestAsync(Current(), CancellationToken.None); status.Text = "连接成功，服务器支持 WebDAV。"; });
+        upload.Click += async (_, _) => await RunAsync("正在创建并上传备份…", async () => { SaveLocal(); var options = Current(); await Task.Run(() => CloudBackupService.UploadAsync(options, settings, CancellationToken.None)); settings.LastWebDavBackup = DateTimeOffset.Now; SettingsStore.Save(settings); RefreshCloudBackupSummary(); status.Text = "上传完成，云端备份已更新。"; AppLog.Info("WebDAV 备份上传完成"); });
         restore.Click += async (_, _) =>
         {
             if (AppDialog.Show(dialog, "恢复会覆盖本机已保存的资源包、键位、Mod 收藏和 Mod 配置方案。\n\n恢复前会在本机自动创建安全备份，是否继续？", "确认恢复云端备份", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-            await RunAsync(restore, "正在下载并检查备份…", async () =>
+            var restoredSuccessfully = false;
+            await RunAsync("正在下载并检查备份…", async () =>
             {
-                SaveLocal(); var archive = await CloudBackupService.DownloadAsync(Current(), CancellationToken.None); var contents = CloudBackupService.InspectContents(archive);
+                SaveLocal();
+                var archive = await CloudBackupService.DownloadAsync(Current(), CancellationToken.None);
+                try
+                {
+                var contents = await Task.Run(() => CloudBackupService.InspectContents(archive));
                 string? packDestination = null; string? shaderDestination = null;
                 if (contents.HasPackLibrary)
                 {
                     packDestination = PickFolder("选择这台电脑的资源包固定库（不会使用备份机原路径）");
-                    if (string.IsNullOrWhiteSpace(packDestination)) { File.Delete(archive); status.Text = "已取消恢复：尚未选择本机资源包库。"; return; }
+                    if (string.IsNullOrWhiteSpace(packDestination)) { status.Text = "已取消恢复：尚未选择本机资源包库。"; return; }
                 }
                 if (contents.HasShaderLibrary)
                 {
                     shaderDestination = PickFolder("选择这台电脑的光影包固定库（不会使用备份机原路径）");
-                    if (string.IsNullOrWhiteSpace(shaderDestination)) { File.Delete(archive); status.Text = "已取消恢复：尚未选择本机光影库。"; return; }
+                    if (string.IsNullOrWhiteSpace(shaderDestination)) { status.Text = "已取消恢复：尚未选择本机光影库。"; return; }
                 }
-                status.Text = "正在恢复便携配置与固定库…"; var safety = CloudBackupService.Restore(archive, settings, packDestination, shaderDestination); AppLog.Info("WebDAV 备份恢复完成"); status.Text = "恢复完成，重启软件后生效。"; AppDialog.Show(dialog, $"云端配置已恢复。固定库已写入刚刚选择的本机目录，不会使用备份电脑的绝对路径。\n\n请关闭并重新打开软件以载入配置。\n恢复前的本机安全备份：\n{safety}", "恢复完成");
+                status.Text = "正在恢复便携配置与固定库…";
+                var safety = await Task.Run(() => CloudBackupService.Restore(archive, settings, packDestination, shaderDestination));
+                restoredSuccessfully = true;
+                AppLog.Info("WebDAV 备份恢复完成");
+                AppDialog.Show(dialog, $"云端配置已恢复。确认后软件将关闭，重新打开即可载入恢复后的配置。\n\n恢复前的本机安全备份：\n{safety}", "恢复完成");
+                }
+                finally { SettingsStore.DeleteTemporaryFile(archive); }
             });
+            if (restoredSuccessfully) Application.Current.Shutdown();
         };
         save.Click += (_, _) => { try { SaveLocal(); status.Text = "WebDAV 设置已保存在本机，密码已使用当前 Windows 用户加密。"; } catch (Exception ex) { AppDialog.Show(dialog, ex.Message, "保存失败", MessageBoxButton.OK, MessageBoxImage.Error); } };
         AppDialog.SetBody(dialog, root); dialog.ShowDialog();
